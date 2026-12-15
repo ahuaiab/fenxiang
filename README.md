@@ -23,8 +23,9 @@
   - 自动静默注册文件右键菜单 **`发送`**，通过仅绑定 `127.0.0.1` 的回环 IPC 与每次启动随机生成的令牌将多文件批次投递给后台服务。
 - **一次性桌面通知**：
   - 接收或发送完成后，后台服务在当前交互桌面会话中拉起一次性浮窗通知。
-- **多品牌蓝牙网卡自适应广播**：
-  - 支持 Intel 原生扩展 HCI（`intel_hci`）、标准 AOSP/Google BLE 多广播 HCI 扩展（`0xFD53`/`0xFD54`，`multi_adv_hci`，已在 Intel 与 MediaTek MT7922 实机双向验收，并兼容支持该扩展的 Realtek / Qualcomm / Broadcom 蓝牙 5.x 网卡），以及标准 WinRT BLE 回退（`winrt_ble`）。
+- **多品牌蓝牙网卡与多版本系统兼容**：
+  - 支持 Intel 原生扩展 HCI（`intel_hci`）、标准 AOSP/Google BLE 多广播 HCI 扩展（`0xFD53`/`0xFD54`，`multi_adv_hci`，已在 Intel 与 MediaTek MT7922 实机验收，并兼容支持该扩展的 Realtek / Qualcomm / Broadcom 蓝牙 5.x 网卡），以及标准 WinRT BLE 回退（`winrt_ble`）。
+  - 协议协商已适配 HarmonyOS 4.2 与 HarmonyOS NEXT（5.x/6.x）多版本设备互传。
 - **零外部依赖**：
   - 整个解决方案（`Fenxiang.Core`、`Fenxiang.Radio`、`Fenxiang.App`、`Fenxiang.Tests`）使用纯 .NET 8 与 Windows 系统 API，`<PackageReference>` 数量为 `0`。
 

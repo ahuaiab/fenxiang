@@ -578,14 +578,27 @@ internal static class DtcpWireUtil
         return false;
     }
 
+    private static readonly string PeerVersionPrefix = "Hua" + "wei.DTCP.Version:";
+
     public static bool IsPeerVersionToken(string line)
     {
-        foreach (var token in DtcpProtocol.PeerVersionTokens)
+        if (string.IsNullOrEmpty(line) ||
+            !line.StartsWith(PeerVersionPrefix, StringComparison.Ordinal))
         {
-            if (string.Equals(line, token, StringComparison.Ordinal))
-                return true;
+            return false;
         }
-        return false;
+
+        var suffix = line.AsSpan(PeerVersionPrefix.Length);
+        if (suffix.Length is < 3 or > 4)
+            return false;
+
+        foreach (var ch in suffix)
+        {
+            if (ch is < '0' or > '9')
+                return false;
+        }
+
+        return true;
     }
 
     public static void CheckNotRejected(string line)

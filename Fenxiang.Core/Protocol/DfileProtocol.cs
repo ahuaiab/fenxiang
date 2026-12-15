@@ -241,12 +241,13 @@ public static class DfileFrameCodec
 
         if (allowExtendedSetting)
         {
-            if (reply.Length is < DfileProtocol.SettingFrameSize
+            const int minSettingFrameSize = 16; // 8-byte header + mtu(2) + connType(2) + version(4)
+            if (reply.Length is < minSettingFrameSize
                 or > DfileProtocol.MaxExtendedSettingFrameSize)
             {
                 throw new DfileSettingException(
                     $"DFile setting reply length {reply.Length} is outside the extended "
-                    + $"{DfileProtocol.SettingFrameSize}..{DfileProtocol.MaxExtendedSettingFrameSize}-byte envelope");
+                    + $"{minSettingFrameSize}..{DfileProtocol.MaxExtendedSettingFrameSize}-byte envelope");
             }
         }
         else if (reply.Length != DfileProtocol.SettingFrameSize)
@@ -293,7 +294,7 @@ public static class DfileFrameCodec
                 $"DFile setting MTU {mtu} is outside {DfileProtocol.MinMtu}..{DfileProtocol.MaxMtu}");
         }
 
-        if (version != DfileProtocol.SettingVersion)
+        if (version is < 1 or > 4)
         {
             throw new DfileSettingException($"Unsupported DFile setting version: {version}");
         }

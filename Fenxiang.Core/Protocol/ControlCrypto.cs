@@ -183,10 +183,9 @@ public static class ControlCrypto
 
         var incoming = DecodeRecords(request.Payload);
         var required = incoming.Where(r => r.Type is 1 or 3 or 5).Select(r => r.Type).Order().ToArray();
-        if (!required.SequenceEqual(new[] { 1, 3, 5 }) ||
-            incoming.Any(r => r.Type is not (1 or 3 or 5 or 16 or 18)))
+        if (!required.SequenceEqual(new[] { 1, 3, 5 }))
             throw new UnsupportedControlExchangeException(
-                "Only the captured initial 1/3/5 query is implemented");
+                "Initial query is missing required 1/3/5 records");
 
         var reply = new List<CcmpFrame>();
         foreach (var item in incoming)
@@ -226,11 +225,11 @@ public static class ControlCrypto
             request.Metadata.Type != 0 || request.Metadata.Body.Length != 0)
             throw new UnsupportedControlExchangeException(
                 "Version offer must use the captured plaintext envelope");
-        if (DecodeRecords(request.Payload) is var records &&
-            (records.Count != 1 || records[0].Type != 11 ||
-             !records[0].Body.AsSpan().SequenceEqual(VersionOffer)))
+        var records = DecodeRecords(request.Payload);
+        var offer = records.FirstOrDefault(static r => r.Type == 11);
+        if (offer is null || Array.IndexOf(offer.Body, (byte)0x04) < 0)
             throw new UnsupportedControlExchangeException(
-                "Only the captured version offer is implemented");
+                "Version offer must include supported protocol version 4");
 
         var plain = CcmpCodec.EncodeFrame(new CcmpFrame(12, new byte[] { 0x04 }));
         return EncodeModeOneControl(plain, keys, sender8, headerValue: 0);

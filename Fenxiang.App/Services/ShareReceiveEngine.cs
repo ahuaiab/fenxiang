@@ -299,7 +299,7 @@ public sealed class ShareReceiveEngine : IAsyncDisposable, IDisposable
 
                 ReceiveHandshake handshake = _bleHandshake ??= NewHandshake();
 
-                if (frame.Header == 4 && frame.Metadata.Type == 2)
+                if (frame.Header == 4 && (frame.Metadata.Type == 2 || frame.Metadata.Type == 0))
                 {
                     byte[]? context32 = handshake.Context32;
                     if (context32 is null)
@@ -487,7 +487,7 @@ public sealed class ShareReceiveEngine : IAsyncDisposable, IDisposable
             }
             catch (Exception ex)
             {
-                StartupLog.Write("rx_err:" + ex.GetType().Name);
+                StartupLog.Write("rx_err:" + ex.GetType().Name + ":" + ex.Message);
                 RaiseStatus("控制连接结束: " + SafeCode(ex));
             }
         }
@@ -519,39 +519,36 @@ public sealed class ShareReceiveEngine : IAsyncDisposable, IDisposable
                 "Malformed TCP channel query records", ex);
         }
 
-        var kinds = incoming.Select(static record => record.Type).ToArray();
-        var knownShape = kinds.SequenceEqual(new[] { 1, 3, 5 })
-                         || kinds.SequenceEqual(new[] { 1, 3, 5, 16 })
-                         || kinds.SequenceEqual(new[] { 1, 3, 5, 18 })
-                         || kinds.SequenceEqual(new[] { 1, 3, 5, 16, 18 });
-        if (!knownShape)
+        CcmpFrame? version = incoming.FirstOrDefault(static r => r.Type == 1);
+        CcmpFrame? peerSummary = incoming.FirstOrDefault(static r => r.Type == 3);
+        CcmpFrame? encryption = incoming.FirstOrDefault(static r => r.Type == 5);
+        if (version is null || peerSummary is null || encryption is null)
             throw new UnsupportedControlExchangeException(
-                "TCP channel query is not the captured 1/3/5 shape");
+                "TCP channel query missing required 1/3/5 records");
 
-        CcmpFrame version = incoming[0];
-        CcmpFrame peerSummary = incoming[1];
-        CcmpFrame encryption = incoming[2];
-        if (!version.Body.AsSpan().SequenceEqual(new byte[] { 0x05 }) ||
-            !encryption.Body.AsSpan().SequenceEqual(new byte[] { 0x02 }))
+        if (version.Body.Length != 1 || version.Body[0] is < 0x01 or > 0x06 ||
+            encryption.Body.Length != 1 || encryption.Body[0] is > 0x02)
         {
             throw new UnsupportedControlExchangeException(
-                "TCP version or encryption offer is outside the captured profile");
+                $"TCP version({Convert.ToHexString(version.Body)}) or enc({Convert.ToHexString(encryption.Body)}) unsupported");
         }
 
         byte[] summaryText = peerSummary.Body;
-        if (summaryText.Length != 13 ||
-            summaryText[^1] != 0x00 ||
-            !IsHex(summaryText.AsSpan(0, 12)))
+        var validSummary =
+            (summaryText.Length == 13 && summaryText[^1] == 0x00 && IsHex(summaryText.AsSpan(0, 12))) ||
+            (summaryText.Length == 12 && IsHex(summaryText.AsSpan(0, 12)));
+        if (!validSummary)
         {
             throw new UnsupportedControlExchangeException(
-                "TCP peer summary is malformed");
+                $"TCP peer summary malformed (len={summaryText.Length})");
         }
 
+        var replyEnc = encryption.Body[0];
         var reply = new[]
         {
             new CcmpFrame(2, new byte[] { 0x01 }),
             new CcmpFrame(4, Encoding.ASCII.GetBytes(Convert.ToHexString(summary6))),
-            new CcmpFrame(6, new byte[] { 0x02 }),
+            new CcmpFrame(6, new byte[] { replyEnc }),
         };
         return CcmpCodec.EncodeControlFrame(new CcmpControlFrame(
             0,
