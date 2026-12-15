@@ -3,7 +3,6 @@ name: Build, Test & Sign Fenxiang
 on:
   push:
     branches: [ main ]
-    tags: [ 'v*' ]
   pull_request:
     branches: [ main ]
   release:
@@ -90,6 +89,45 @@ jobs:
           name: fenxiang-sha256sums-unsigned
           path: dist/SHA256SUMS.txt
           if-no-files-found: error
+
+  publish-unsigned-release:
+    name: Attach Unsigned Assets to Release
+    needs: build
+    if: ${{ github.event_name == 'release' && vars.SIGNPATH_ENABLED != 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download unsigned FDD artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: fenxiang-win-x64-fdd-unsigned
+          path: ./unsigned-fdd
+
+      - name: Download unsigned Self-Contained artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: fenxiang-win-x64-unsigned
+          path: ./unsigned-sc
+
+      - name: Package release assets & SHA256SUMS
+        run: |
+          mkdir -p release-assets
+          cp ./unsigned-fdd/fenxiang.exe ./release-assets/fenxiang-win-x64-fdd.exe
+          cp ./unsigned-sc/fenxiang.exe ./release-assets/fenxiang-win-x64-standalone.exe
+          (cd release-assets && sha256sum fenxiang-win-x64-fdd.exe fenxiang-win-x64-standalone.exe > SHA256SUMS.txt)
+          cat release-assets/SHA256SUMS.txt
+
+      - name: Attach assets to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release-assets/fenxiang-win-x64-fdd.exe
+            release-assets/fenxiang-win-x64-standalone.exe
+            release-assets/SHA256SUMS.txt
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   # Enabled once SignPath Foundation approves the repository and you set:
   #   Repository Variable: SIGNPATH_ENABLED = true
