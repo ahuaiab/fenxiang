@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.Drawing;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace Fenxiang.App.UI;
@@ -123,8 +124,24 @@ internal sealed class ToastPopupForm : Form
     protected override void OnShown(EventArgs e)
     {
         base.OnShown(e);
+        SetWindowPos(
+            Handle,
+            new IntPtr(-1), // HWND_TOPMOST
+            0, 0, 0, 0,
+            0x0002 | 0x0001 | 0x0010 | 0x0040); // SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW
         _autoCloseTimer.Start();
     }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetWindowPos(
+        IntPtr hWnd,
+        IntPtr hWndInsertAfter,
+        int x,
+        int y,
+        int cx,
+        int cy,
+        uint uFlags);
 
     protected override void Dispose(bool disposing)
     {

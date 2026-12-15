@@ -15,7 +15,8 @@ internal static class UserSessionNotifier
 {
     private const uint InvalidSessionId = 0xFFFFFFFF;
     private const uint CreateUnicodeEnvironment = 0x00000400;
-    private const uint CreateNoWindow = 0x08000000;
+    private const int StartfUseShowWindow = 0x00000001;
+    private const short SwShowNoActivate = 4;
 
     public static void TryNotify(string title, string body, string? openDirectory = null)
     {
@@ -40,17 +41,20 @@ internal static class UserSessionNotifier
             uint sessionId = WTSGetActiveConsoleSessionId();
             if (sessionId == InvalidSessionId)
             {
+                StartupLog.Write("notify_no_session");
                 return;
             }
 
             if (!WTSQueryUserToken(sessionId, out userToken) || userToken == IntPtr.Zero)
             {
+                StartupLog.Write("notify_token_err:" + Marshal.GetLastWin32Error());
                 return;
             }
 
             if (!CreateEnvironmentBlock(out environmentBlock, userToken, false))
             {
                 environmentBlock = IntPtr.Zero;
+                StartupLog.Write("notify_env_err:" + Marshal.GetLastWin32Error());
                 return;
             }
 
@@ -71,7 +75,9 @@ internal static class UserSessionNotifier
             var startupInfo = new STARTUPINFO
             {
                 cb = Marshal.SizeOf<STARTUPINFO>(),
-                lpDesktop = "winsta0\\default"
+                lpDesktop = "winsta0\\default",
+                dwFlags = StartfUseShowWindow,
+                wShowWindow = SwShowNoActivate
             };
 
             bool created = CreateProcessAsUserW(
@@ -81,7 +87,7 @@ internal static class UserSessionNotifier
                 IntPtr.Zero,
                 IntPtr.Zero,
                 false,
-                CreateUnicodeEnvironment | CreateNoWindow,
+                CreateUnicodeEnvironment,
                 environmentBlock,
                 null,
                 ref startupInfo,
@@ -89,12 +95,15 @@ internal static class UserSessionNotifier
 
             if (!created)
             {
+                StartupLog.Write("notify_spawn_err:" + Marshal.GetLastWin32Error());
                 return;
             }
+
+            StartupLog.Write("notify_spawn_ok");
         }
-        catch
+        catch (Exception ex)
         {
-            // Notifications are strictly best effort.
+            StartupLog.Write("notify_ex:" + ex.GetType().Name);
         }
         finally
         {
@@ -122,7 +131,13 @@ internal static class UserSessionNotifier
 
     private static string EscapeArgument(string value)
     {
-        return value.Replace("\"", "\\\"");
+        var escaped = value.Replace("\"", "\\\"");
+        if (escaped.EndsWith('\\'))
+        {
+            escaped += "\\";
+        }
+
+        return escaped;
     }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
