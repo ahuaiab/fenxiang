@@ -203,6 +203,73 @@ public static class BleAdvertisementBuilder
         };
     }
 
+    // ---- generic raw AD section parsing ----------------------------------
+
+    /// <summary>
+    /// Parses raw AD sections (each formatted as <c>[len][adType][payload...]</c>)
+    /// into the manufacturer data and 16-bit service data payloads a WinRT
+    /// advertisement can carry. This is pure byte parsing shared with the
+    /// Windows WinRT BLE backend.
+    ///
+    /// The first <c>0xFF</c> section with at least a two-byte company id wins;
+    /// no manufacturer section yields company id 0 and an empty payload. Every
+    /// <c>0x16</c> section with at least a two-byte UUID is collected in order.
+    /// A zero length byte terminates the current section; a truncated record is
+    /// ignored rather than throwing.
+    /// </summary>
+    /// <param name="sections">
+    /// Raw AD sections, typically every instance's advertising and scan-response
+    /// bytes. Null entries and zero padding are ignored.
+    /// </param>
+    public static (ushort CompanyId, byte[] ManufacturerPayload, List<byte[]> ServiceData16Payloads)
+        ParseAdSections(IEnumerable<byte[]?> sections)
+    {
+        ArgumentNullException.ThrowIfNull(sections);
+
+        ushort companyId = 0;
+        var manufacturerPayload = Array.Empty<byte>();
+        var manufacturerFound = false;
+        var serviceData16Payloads = new List<byte[]>();
+
+        foreach (byte[]? section in sections)
+        {
+            if (section is null)
+                continue;
+
+            for (var cursor = 0; cursor < section.Length;)
+            {
+                int length = section[cursor];
+                if (length == 0)
+                    break; // AD terminator; the remaining bytes are zero padding.
+
+                int payloadStart = cursor + 2;
+                int payloadLength = length - 1;
+                if (payloadStart + payloadLength > section.Length)
+                    break; // Truncated record: stop parsing this section.
+
+                byte adType = section[cursor + 1];
+                if (adType == AdTypeManufacturer && payloadLength >= 2 && !manufacturerFound)
+                {
+                    companyId = (ushort)(section[payloadStart]
+                                         | section[payloadStart + 1] << 8);
+                    manufacturerPayload = section
+                        .AsSpan(payloadStart + 2, payloadLength - 2)
+                        .ToArray();
+                    manufacturerFound = true;
+                }
+                else if (adType == AdTypeServiceData16 && payloadLength >= 2)
+                {
+                    serviceData16Payloads.Add(
+                        section.AsSpan(payloadStart, payloadLength).ToArray());
+                }
+
+                cursor += length + 1;
+            }
+        }
+
+        return (companyId, manufacturerPayload, serviceData16Payloads);
+    }
+
     // ---- helpers --------------------------------------------------------
 
     private static byte[] EncodeName(string? deviceName)

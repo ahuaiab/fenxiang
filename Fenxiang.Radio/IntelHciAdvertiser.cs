@@ -18,7 +18,7 @@ namespace Fenxiang.Radio;
 /// status values and the fixed vendor command id. No Bluetooth address or
 /// advertisement payload is logged.
 /// </summary>
-public sealed class IntelHciAdvertiser : IDisposable
+public sealed class IntelHciAdvertiser : IBleAdvertiser
 {
     private const uint VendorIoctl = 0x410050;
     private const ushort VendorOpcode = 0xFC3B;
@@ -55,6 +55,9 @@ public sealed class IntelHciAdvertiser : IDisposable
                 return _started;
         }
     }
+
+    /// <summary>The fixed backend identifier reported to diagnostics.</summary>
+    public string BackendName => "intel_hci";
 
     /// <summary>
     /// Starts both advertising instances from an already-built configuration.

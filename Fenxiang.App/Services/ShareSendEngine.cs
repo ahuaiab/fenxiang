@@ -87,8 +87,9 @@ public sealed class ShareSendEngine
                 nameof(scanTimeout), "Scan window must be a positive duration");
 
         SessionMaterial material = await LoadMaterialAsync(config, ct).ConfigureAwait(false);
-        using var advertiser = new IntelHciAdvertiser();
+        using var advertiser = new AdaptiveBleAdvertiser();
         advertiser.Start(BuildAdvertisement(material, config, activeWake: true));
+        StartupLog.Write("tx_adv_backend:" + advertiser.BackendName);
         try
         {
             await Task.Delay(WakeDelay, ct).ConfigureAwait(false);
@@ -137,7 +138,7 @@ public sealed class ShareSendEngine
         var stage = "prepare";
         var percent100 = false;
 
-        IntelHciAdvertiser? advertiser = null;
+        IBleAdvertiser? advertiser = null;
         WifiDirectGoHost? goHost = null;
         BleGattShareClient? gatt = null;
         TcpListener? listener = null;
@@ -152,8 +153,9 @@ public sealed class ShareSendEngine
             SessionMaterial material = await LoadMaterialAsync(config, ct).ConfigureAwait(false);
 
             stage = "wake";
-            advertiser = new IntelHciAdvertiser();
+            advertiser = new AdaptiveBleAdvertiser();
             advertiser.Start(BuildAdvertisement(material, config, activeWake: true));
+            StartupLog.Write("tx_adv_backend:" + advertiser.BackendName);
             onStatus?.Invoke("已启动 0e90 主动唤醒广播");
 
             DiscoveredShareDevice target;
@@ -603,7 +605,7 @@ public sealed class ShareSendEngine
         _ => "internal_error",
     };
 
-    private static void StopQuietly(IntelHciAdvertiser? advertiser)
+    private static void StopQuietly(IBleAdvertiser? advertiser)
     {
         try
         {

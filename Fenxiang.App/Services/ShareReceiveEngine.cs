@@ -52,7 +52,7 @@ public sealed class ShareReceiveEngine : IAsyncDisposable, IDisposable
     private CancellationTokenSource? _lifetime;
     private Task? _acceptLoop;
     private BleGattShareServer? _gattServer;
-    private IntelHciAdvertiser? _advertiser;
+    private IBleAdvertiser? _advertiser;
     private WifiDirectGoHost? _goHost;
     private WifiDirectGoCredentials? _goCredentials;
     private TcpListener? _controlListener;
@@ -153,8 +153,9 @@ public sealed class ShareReceiveEngine : IAsyncDisposable, IDisposable
                     AppConfig.SanitizeDeviceName(config.DeviceName),
                     _identity.PublicSpki,
                     activeWake: false);
-                _advertiser = new IntelHciAdvertiser();
+                _advertiser = new AdaptiveBleAdvertiser();
                 _advertiser.Start(_lastAdvConfig);
+                StartupLog.Write("rx_adv_backend:" + _advertiser.BackendName);
 
                 lock (_sync)
                     _running = true;
@@ -854,7 +855,7 @@ public sealed class ShareReceiveEngine : IAsyncDisposable, IDisposable
             }
         }
 
-        IntelHciAdvertiser? advertiser = _advertiser;
+        IBleAdvertiser? advertiser = _advertiser;
         _advertiser = null;
         if (advertiser is not null)
         {
@@ -962,7 +963,7 @@ public sealed class ShareReceiveEngine : IAsyncDisposable, IDisposable
                         continue;
 
                     try { _advertiser?.Dispose(); } catch { }
-                    var next = new IntelHciAdvertiser();
+                    var next = new AdaptiveBleAdvertiser();
                     next.Start(_lastAdvConfig);
                     _advertiser = next;
                 }
@@ -994,7 +995,7 @@ public sealed class ShareReceiveEngine : IAsyncDisposable, IDisposable
                 if (!_running || _disposed || _lastAdvConfig is null)
                     return;
                 try { _advertiser?.Dispose(); } catch { }
-                var next = new IntelHciAdvertiser();
+                var next = new AdaptiveBleAdvertiser();
                 next.Start(_lastAdvConfig);
                 _advertiser = next;
                 StartupLog.Write("rx_adv_refreshed");
