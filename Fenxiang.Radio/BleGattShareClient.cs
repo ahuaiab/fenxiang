@@ -241,6 +241,26 @@ public sealed class BleGattShareClient : IAsyncDisposable, IDisposable
     /// within the scan budget, or the connection failure reasons documented on
     /// the address overload.
     /// </exception>
+    /// <summary>
+    /// Connects directly to a previously discovered <see cref="DiscoveredShareDevice"/>
+    /// without running a redundant second BLE scan when its internal Bluetooth
+    /// address is already known.
+    /// </summary>
+    public async Task ConnectAsync(
+        DiscoveredShareDevice target,
+        TimeSpan timeout,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        if (target.BluetoothAddress != 0)
+        {
+            await ConnectAsync(target.BluetoothAddress, timeout, ct).ConfigureAwait(false);
+            return;
+        }
+
+        await ConnectAsync(target.SummaryHex, timeout, ct).ConfigureAwait(false);
+    }
+
     public async Task ConnectAsync(
         string targetSummaryHex,
         TimeSpan timeout,

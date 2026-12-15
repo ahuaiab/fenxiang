@@ -193,7 +193,7 @@ public sealed class ShareSendEngine
             stage = "gatt";
             onStatus?.Invoke("连接手机 FE35 GATT 服务");
             gatt = new BleGattShareClient();
-            await gatt.ConnectAsync(targetSummary, GattConnectTimeout, ct)
+            await gatt.ConnectAsync(target, GattConnectTimeout, ct)
                 .ConfigureAwait(false);
             advertiser.Stop();
             onStatus?.Invoke("BLE 已连接，唤醒广播已停止");
