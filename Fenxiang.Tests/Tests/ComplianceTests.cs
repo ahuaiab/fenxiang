@@ -152,13 +152,17 @@ internal sealed class ComplianceTests
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
         while (directory is not null)
         {
-            var candidate = Path.Combine(directory.FullName, "src", "Fenxiang");
+            if (File.Exists(Path.Combine(directory.FullName, "Fenxiang.sln")))
+                return directory.FullName;
+
+            var candidate = Path.Combine(directory.FullName, "src", "fenxiang");
             if (Directory.Exists(candidate))
                 return candidate;
+
             directory = directory.Parent;
         }
 
         throw new TestFailureException(
-            "could not locate src/Fenxiang starting from " + AppContext.BaseDirectory);
+            "could not locate Fenxiang.sln starting from " + AppContext.BaseDirectory);
     }
 }
