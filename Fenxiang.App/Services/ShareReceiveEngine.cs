@@ -161,6 +161,9 @@ public sealed class ShareReceiveEngine : IAsyncDisposable, IDisposable
                 _acceptLoop = Task.Run(
                     () => AcceptLoopAsync(config, lifetime.Token),
                     CancellationToken.None);
+                _ = Task.Run(
+                    () => AdvertisingKeepaliveLoopAsync(lifetime.Token),
+                    CancellationToken.None);
                 RaiseStatus("正在接收（自动接收全部入站分享）");
                 StartupLog.Write("rx_started");
             }
@@ -935,6 +938,49 @@ public sealed class ShareReceiveEngine : IAsyncDisposable, IDisposable
     }
 
     // ---- helpers ---------------------------------------------------------
+
+    private async Task AdvertisingKeepaliveLoopAsync(CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(60), ct).ConfigureAwait(false);
+                if (ct.IsCancellationRequested || !_running || _disposed)
+                    return;
+
+                // Never disturb an active transfer.
+                if (GetActiveBatch() is not null)
+                    continue;
+
+                if (!_lifecycle.Wait(0))
+                    continue;
+
+                try
+                {
+                    if (!_running || _disposed || _lastAdvConfig is null || GetActiveBatch() is not null)
+                        continue;
+
+                    try { _advertiser?.Dispose(); } catch { }
+                    var next = new IntelHciAdvertiser();
+                    next.Start(_lastAdvConfig);
+                    _advertiser = next;
+                }
+                catch
+                {
+                    // Best effort: transient HCI busy must not disrupt receive.
+                }
+                finally
+                {
+                    _lifecycle.Release();
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Normal shutdown.
+        }
+    }
 
     private void ScheduleAdvertisingRefresh()
     {
