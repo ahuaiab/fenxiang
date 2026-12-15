@@ -2,7 +2,7 @@
 
 > A lightweight, zero-dependency, pure C# / .NET 8 Windows background service for local near-field wireless file transfer.
 
-**Fenxiang** 是一个面向 Windows 10/11（x64）的纯 C# / .NET 8 开源近场文件互传工具，采用**纯 Windows Service 后台服务形态**（零系统托盘、零外部 NuGet 依赖），支持开机自启、自动接收入站文件、资源管理器文件右键菜单「**发送**」（全程免 UAC）以及一次性桌面浮窗通知。
+**Fenxiang** 是一个面向 Windows 10/11（x64）的纯 C# / .NET 8 开源近场文件互传工具。
 
 ---
 
@@ -16,13 +16,13 @@
 
 ## 核心特性
 
-- **纯 Windows Service 后台常驻（无系统托盘）**：
-  - 安装为 `FenxiangService`（`LocalSystem`、`Automatic` 开机自启），后台持续监听并自动接收文件，不占用右下角托盘图标。
+- **Windows Service 后台常驻**：
+  - 安装为 `FenxiangService`（`LocalSystem`、`Automatic` 开机自启），后台持续监听并自动接收文件。
   - 双击 `fenxiang.exe` 按需打开「Fenxiang 后台服务设置」窗口，关闭窗口即退出 UI 进程，后台服务保持运行。
 - **资源管理器右键免 UAC 发送**：
-  - 自动静默注册文件右键菜单 **`发送`**，通过仅绑定 `127.0.0.1` 的回环 IPC 与每次启动随机生成的令牌将多文件批次投递给后台服务，日常发送不弹 UAC。
+  - 自动静默注册文件右键菜单 **`发送`**，通过仅绑定 `127.0.0.1` 的回环 IPC 与每次启动随机生成的令牌将多文件批次投递给后台服务。
 - **一次性桌面通知**：
-  - 接收或发送完成后，后台服务在当前交互桌面会话中拉起一次性浮窗通知（4.5 秒自动消失，点击可直接打开保存目录），不驻留后台 UI 进程。
+  - 接收或发送完成后，后台服务在当前交互桌面会话中拉起一次性浮窗通知。
 - **零外部依赖**：
   - 整个解决方案（`Fenxiang.Core`、`Fenxiang.Radio`、`Fenxiang.App`、`Fenxiang.Tests`）使用纯 .NET 8 与 Windows 系统 API，`<PackageReference>` 数量为 `0`。
 
