@@ -41,6 +41,15 @@ public static class DtcpProtocol
     /// <summary>Receiver transfer-complete marker (100%).</summary>
     public const string DfilePercent100Line = "DfilePercent#100";
 
+    /// <summary>Receiver DFile completion marker expected by HarmonyOS 4.x peers.</summary>
+    public const string DfileFinishOkLine = "DfileFinishOk";
+
+    /// <summary>Initiator session-finish marker.</summary>
+    public const string FinishLine = "finish";
+
+    /// <summary>Receiver acknowledgement for the initiator's finish marker.</summary>
+    public const string FinishOkLine = "finishOK";
+
     internal const int MaxCommandLine = 128;
     internal const int SessionBytes = 4;
     internal const int MaxSessionBytes = 16;
@@ -1188,6 +1197,34 @@ public sealed class DtcpCommandReceiver : IDisposable
 
     public void SendDfilePercent100()
         => _buffer.WriteToken(_stream, DtcpProtocol.DfilePercent100Line);
+
+    public void SendDfileFinishOk()
+        => _buffer.WriteToken(_stream, DtcpProtocol.DfileFinishOkLine);
+
+    public void SendFinishOk()
+        => _buffer.WriteToken(_stream, DtcpProtocol.FinishOkLine);
+
+    /// <summary>
+    /// Best-effort completion handshake for peers that send <c>finish</c>
+    /// after <c>DfilePercent#100</c>/<c>DfileFinishOk</c> and wait for
+    /// <c>finishOK</c> before reporting success on the phone UI.
+    /// </summary>
+    public void TryRespondToPeerFinish(int timeoutMs = 1500)
+    {
+        try
+        {
+            _stream.ReadTimeout = timeoutMs;
+            var line = _buffer.ReadLine(_stream, DtcpProtocol.MaxCommandLine);
+            if (string.Equals(line, DtcpProtocol.FinishLine, StringComparison.Ordinal))
+            {
+                SendFinishOk();
+            }
+        }
+        catch
+        {
+            // Peer already closed after DfilePercent#100 or timed out; batch is already saved.
+        }
+    }
 
     public void Dispose()
     {

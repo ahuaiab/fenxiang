@@ -88,9 +88,17 @@ internal sealed class StatusSettingsForm : Form
         {
             Left = 16,
             Top = 232,
-            Width = 528,
+            Width = 396,
             Height = 34,
             Text = "安装并启动 Windows 后台服务",
+        };
+        var clearLogButton = new Button
+        {
+            Left = 420,
+            Top = 232,
+            Width = 124,
+            Height = 34,
+            Text = "清理日志",
         };
 
         Controls.AddRange(new Control[]
@@ -114,6 +122,7 @@ internal sealed class StatusSettingsForm : Form
             openButton,
             sendButton,
             _serviceButton,
+            clearLogButton,
             _hint,
         });
 
@@ -131,6 +140,7 @@ internal sealed class StatusSettingsForm : Form
         openButton.Click += (_, _) => OpenReceiveFolder();
         sendButton.Click += (_, _) => PickAndSendFiles();
         _serviceButton.Click += (_, _) => ToggleService();
+        clearLogButton.Click += async (_, _) => await ClearLogAsync();
         _serviceButton.Text = IsServiceInstalled() ? "卸载 Windows 后台服务" : "安装并启动 Windows 后台服务";
 
         DragEnter += OnFileDragEnter;
@@ -446,6 +456,34 @@ internal sealed class StatusSettingsForm : Form
         {
             return false;
         }
+    }
+
+    private async Task ClearLogAsync()
+    {
+        var serviceCleared = false;
+        try
+        {
+            var response = await ServiceIpcClient.TrySendAsync(
+                ServiceIpcPath,
+                new ServiceIpcRequest { Command = "clear_log" },
+                2000,
+                CancellationToken.None).ConfigureAwait(true);
+            serviceCleared = response is { Ok: true };
+        }
+        catch
+        {
+            // Fall back to direct clear when service is not running.
+        }
+
+        if (!serviceCleared)
+        {
+            serviceCleared = StartupLog.Clear(SharedDataPaths.ServiceLogPath(_dataDir));
+        }
+
+        // Also clear per-user startup.log if present.
+        StartupLog.Clear();
+
+        ShowHint(serviceCleared ? "日志已清理。" : "已清理本机用户日志；后台服务日志需在服务运行时清理。");
     }
 
     private async Task ReloadAsync(string successMessage)

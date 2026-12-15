@@ -17,38 +17,61 @@ namespace Fenxiang.App;
 /// </summary>
 internal static class StartupLog
 {
+    private const long MaxLogBytes = 2 * 1024 * 1024;
     private static readonly object Sync = new();
     private static string? _overridePath;
 
     public static void UseLogPath(string path) => _overridePath = path;
 
+    private static string ResolvePath(string? explicitPath = null)
+    {
+        var target = !string.IsNullOrEmpty(explicitPath) ? explicitPath : _overridePath;
+        if (!string.IsNullOrEmpty(target))
+        {
+            var parent = Path.GetDirectoryName(target);
+            if (!string.IsNullOrEmpty(parent))
+                Directory.CreateDirectory(parent);
+            return target;
+        }
+
+        var directory = Path.Combine(
+            Environment.GetFolderPath(
+                Environment.SpecialFolder.LocalApplicationData),
+            "Fenxiang");
+        Directory.CreateDirectory(directory);
+        return Path.Combine(directory, "startup.log");
+    }
+
+    public static bool Clear(string? explicitPath = null)
+    {
+        try
+        {
+            var path = ResolvePath(explicitPath);
+            lock (Sync)
+            {
+                if (File.Exists(path))
+                    File.WriteAllText(path, string.Empty);
+            }
+
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     public static void Write(string eventTag)
     {
         try
         {
-            string? overridePath = _overridePath;
-            string path;
-            if (!string.IsNullOrEmpty(overridePath))
-            {
-                var parent = Path.GetDirectoryName(overridePath);
-                if (!string.IsNullOrEmpty(parent))
-                    Directory.CreateDirectory(parent);
-                path = overridePath;
-            }
-            else
-            {
-                var directory = Path.Combine(
-                    Environment.GetFolderPath(
-                        Environment.SpecialFolder.LocalApplicationData),
-                    "Fenxiang");
-                Directory.CreateDirectory(directory);
-                path = Path.Combine(directory, "startup.log");
-            }
-
+            var path = ResolvePath();
             var line = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture)
                        + " " + eventTag + Environment.NewLine;
             lock (Sync)
             {
+                if (File.Exists(path) && new FileInfo(path).Length > MaxLogBytes)
+                    File.WriteAllText(path, string.Empty);
                 File.AppendAllText(path, line);
             }
         }

@@ -112,8 +112,17 @@ public static class ServiceBackgroundRunner
                 "discover" => HandleDiscoverAsync(request, ct),
                 "send" => HandleSendAsync(request, ct),
                 "enqueue_send" => Task.FromResult(HandleEnqueue(request)),
+                "clear_log" => Task.FromResult(HandleClearLog()),
                 _ => Task.FromResult(ServiceIpcResponse.Failure("unknown_command")),
             };
+        }
+
+        private ServiceIpcResponse HandleClearLog()
+        {
+            var cleared = StartupLog.Clear(SharedDataPaths.ServiceLogPath(_dataDir));
+            return cleared
+                ? new ServiceIpcResponse { Ok = true }
+                : ServiceIpcResponse.Failure("clear_log_failed");
         }
 
         private ServiceIpcResponse HandleStatus()

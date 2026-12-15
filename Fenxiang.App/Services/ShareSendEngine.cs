@@ -169,6 +169,14 @@ public sealed class ShareSendEngine
                 List<DiscoveredShareDevice> matches = devices
                     .Where(static device => device.HasFe35)
                     .ToList();
+                StartupLog.Write($"tx_scan:fe35={matches.Count},all={devices.Count}");
+                if (matches.Count == 0 && devices.Count == 1)
+                {
+                    // Older HarmonyOS 4.x peers may reply with 0x027D discovery
+                    // records without a 0xFE35 service-data section.
+                    matches = devices.ToList();
+                }
+
                 if (matches.Count != 1)
                 {
                     return new SendResult(

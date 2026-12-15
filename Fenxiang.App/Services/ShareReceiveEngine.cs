@@ -727,7 +727,27 @@ public sealed class ShareReceiveEngine : IAsyncDisposable, IDisposable
             .GetResult();
 
         receiver.SendDfilePercent100();
+        try { receiver.SendDfileFinishOk(); } catch { }
+        receiver.TryRespondToPeerFinish(timeoutMs: 1500);
         RaiseStatus("已发送 DfilePercent#100");
+        try
+        {
+            // Graceful half-close: let the phone finish reading completion tokens
+            // and close the DTCP command channel cleanly instead of seeing an
+            // abrupt socket teardown / TCP RST.
+            client.Client.Shutdown(SocketShutdown.Send);
+            client.Client.ReceiveTimeout = 800;
+            var drain = new byte[64];
+            while (client.Client.Receive(drain) > 0)
+            {
+                // Drain until peer sends FIN or the short grace window elapses.
+            }
+        }
+        catch
+        {
+            // Best effort; the batch itself is already finalized on disk.
+        }
+
         ClearBatch(batch);
     }
 
