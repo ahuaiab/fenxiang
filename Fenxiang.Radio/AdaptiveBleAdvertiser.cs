@@ -57,38 +57,56 @@ public sealed class AdaptiveBleAdvertiser : IBleAdvertiser
             if (_active is not null)
                 throw new InvalidOperationException("BLE advertising is already running.");
 
-            var vendor = new IntelHciAdvertiser();
+            var intel = new IntelHciAdvertiser();
             try
             {
-                vendor.Start(config);
+                intel.Start(config);
+                _active = intel;
+                return;
             }
             catch (RadioException ex) when (
                 ex.Reason is RadioFailureReason.IntelDriverNotFound
                     or RadioFailureReason.IoctlFailed)
             {
-                vendor.Dispose();
-
-                var fallback = new WinRtBleAdvertiser();
-                try
-                {
-                    fallback.Start(config);
-                }
-                catch
-                {
-                    fallback.Dispose();
-                    throw;
-                }
-
-                _active = fallback;
-                return;
+                intel.Dispose();
             }
             catch
             {
-                vendor.Dispose();
+                intel.Dispose();
                 throw;
             }
 
-            _active = vendor;
+            var multiAdv = new MultiAdvHciAdvertiser();
+            try
+            {
+                multiAdv.Start(config);
+                _active = multiAdv;
+                return;
+            }
+            catch (RadioException ex) when (
+                ex.Reason is RadioFailureReason.IoctlFailed
+                    or RadioFailureReason.BluetoothUnavailable)
+            {
+                multiAdv.Dispose();
+            }
+            catch
+            {
+                multiAdv.Dispose();
+                throw;
+            }
+
+            var fallback = new WinRtBleAdvertiser();
+            try
+            {
+                fallback.Start(config);
+            }
+            catch
+            {
+                fallback.Dispose();
+                throw;
+            }
+
+            _active = fallback;
         }
     }
 
