@@ -159,6 +159,8 @@ public static class ServiceInstaller
             }
         }
 
+        EnsureFirewallRules(executablePath);
+
         using (service)
         {
             if (!StartServiceW(service.Value, 0, IntPtr.Zero))
@@ -214,6 +216,44 @@ public static class ServiceInstaller
                     deleteError,
                     "Unable to delete service '" + ServiceName + "'.");
             }
+        }
+
+        RemoveFirewallRules();
+    }
+
+    private const string FirewallRuleName = "Fenxiang";
+
+    private static void EnsureFirewallRules(string executablePath)
+    {
+        RemoveFirewallRules();
+        RunNetsh($"advfirewall firewall add rule name=\"{FirewallRuleName}\" dir=in action=allow program=\"{executablePath}\" enable=yes profile=any protocol=TCP");
+        RunNetsh($"advfirewall firewall add rule name=\"{FirewallRuleName}\" dir=in action=allow program=\"{executablePath}\" enable=yes profile=any protocol=UDP");
+    }
+
+    private static void RemoveFirewallRules()
+    {
+        RunNetsh($"advfirewall firewall delete rule name=\"{FirewallRuleName}\"");
+    }
+
+    private static void RunNetsh(string arguments)
+    {
+        try
+        {
+            var netshPath = Path.Combine(Environment.SystemDirectory, "netsh.exe");
+            using var process = Process.Start(new ProcessStartInfo
+            {
+                FileName = netshPath,
+                Arguments = arguments,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            });
+            process?.WaitForExit(5000);
+        }
+        catch
+        {
+            // Best effort: never block service installation/removal if firewall service is disabled.
         }
     }
 
