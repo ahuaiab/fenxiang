@@ -60,6 +60,9 @@ internal static class Program
         if (HasSwitch(args, "--import-dir"))
             return RunImportDir(args);
 
+        if (HasSwitch(args, "--probe-bt"))
+            return RunProbeBt(args);
+
         if (args.Length > 0 &&
             string.Equals(args[0], "--shell-send", StringComparison.Ordinal))
         {
@@ -235,6 +238,36 @@ internal static class Program
     /// <c>--body</c> and an optional <c>--open</c> target from the current user's
     /// interactive session, then exits. No tray icon and no resident UI process.
     /// </summary>
+    private static int RunProbeBt(string[] args)
+    {
+        if (!IsAdministrator())
+            return RelaunchElevated(args);
+
+        var report = BluetoothVendorProbe.RunReadOnlyProbe();
+        try
+        {
+            var dataDir = SharedDataPaths.DefaultProgramDataDir();
+            Directory.CreateDirectory(dataDir);
+            File.WriteAllText(Path.Combine(dataDir, "probe-bt.txt"), report);
+        }
+        catch
+        {
+            // Best effort.
+        }
+
+        Console.WriteLine(report);
+        if (!HasSwitch(args, "--quiet"))
+        {
+            MessageBox.Show(
+                report + "\n(已同步保存到 C:\\ProgramData\\Fenxiang\\probe-bt.txt)",
+                "Fenxiang 蓝牙只读探测结果",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Information);
+        }
+
+        return 0;
+    }
+
     private static int RunImportDir(string[] args)
     {
         string? directoryPath = null;
