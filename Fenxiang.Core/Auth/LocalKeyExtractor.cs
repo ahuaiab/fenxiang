@@ -1,8 +1,19 @@
 using System.Buffers.Binary;
+using System.Diagnostics;
+using System.IO.Compression;
 using System.Text;
 using Fenxiang.Core.Config;
 
 namespace Fenxiang.Core.Auth;
+
+/// <summary>
+/// Thrown when unpacking an installer archive requires an external archiver
+/// (such as 7-Zip) that is not currently installed on the machine.
+/// </summary>
+public sealed class ArchiverNotFoundException : InvalidOperationException
+{
+    public ArchiverNotFoundException(string message) : base(message) { }
+}
 
 /// <summary>
 /// Extracts the four near-field derivation blocks (<c>Auth3</c>, <c>Seed1</c>,
@@ -205,6 +216,216 @@ public static class LocalKeyExtractor
     {
         var bundle = ExtractFromDirectory(directoryPath);
         return WriteKeyBundleFile(bundle, appDataDir);
+    }
+
+    /// <summary>
+    /// Extracts key material from an installer or archive (<c>.exe</c>, <c>.zip</c>,
+    /// <c>.7z</c>) into a temporary folder, imports it into
+    /// <c>&lt;appDataDir&gt;\auth\share.key</c>, and deletes the temporary folder.
+    /// </summary>
+    public static string ImportFromArchiveOrInstaller(string archivePath, string? appDataDir = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(archivePath);
+        if (!File.Exists(archivePath))
+            throw new FormatException("所选安装包或压缩包不存在。");
+
+        var ext = Path.GetExtension(archivePath);
+        var tempDir = Path.Combine(
+            Path.GetTempPath(),
+            "fenxiang-extract-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+
+        try
+        {
+            if (string.Equals(ext, ".zip", StringComparison.OrdinalIgnoreCase))
+            {
+                ZipFile.ExtractToDirectory(archivePath, tempDir, overwriteFiles: true);
+            }
+            else
+            {
+                ExtractWithInstalledArchiver(archivePath, tempDir, ext);
+            }
+
+            return ImportFromDirectory(tempDir, appDataDir);
+        }
+        finally
+        {
+            try
+            {
+                if (Directory.Exists(tempDir))
+                    Directory.Delete(tempDir, recursive: true);
+            }
+            catch
+            {
+                // Best effort cleanup of temporary extraction directory.
+            }
+        }
+    }
+
+    private static void ExtractWithInstalledArchiver(string archivePath, string tempDir, string ext)
+    {
+        var componentPattern = "*" + CompanionComponentStem + ".dll";
+
+        // 1) 7-Zip (fast targeted extraction: only *.key and companion DLL).
+        var sevenZip = FindExecutable(
+            "7z.exe",
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "7-Zip", "7z.exe"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "7-Zip", "7z.exe"));
+        if (sevenZip is not null)
+        {
+            if (RunArchiver(sevenZip, $"e -y -r \"-o{tempDir}\" \"{archivePath}\" *.key {componentPattern}"))
+                return;
+            // Fallback to full extract in case of nested SFX archive layout.
+            if (RunArchiver(sevenZip, $"x -y \"-o{tempDir}\" \"{archivePath}\""))
+                return;
+        }
+
+        // 2) Bandizip CLI.
+        var bandizip = FindExecutable(
+            "bz.exe",
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Bandizip", "bz.exe"));
+        if (bandizip is not null &&
+            RunArchiver(bandizip, $"x -y \"-o:{tempDir}\" \"{archivePath}\""))
+        {
+            return;
+        }
+
+        // 3) WinRAR.
+        var winrar = FindExecutable(
+            "WinRAR.exe",
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WinRAR", "WinRAR.exe"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "WinRAR", "WinRAR.exe"));
+        if (winrar is not null &&
+            RunArchiver(winrar, $"e -y \"{archivePath}\" *.key {componentPattern} \"{tempDir}\\\""))
+        {
+            return;
+        }
+
+        // 4) Windows 11 built-in tar.exe (supports .7z on Windows 11 23H2+).
+        if (string.Equals(ext, ".7z", StringComparison.OrdinalIgnoreCase))
+        {
+            var tar = Path.Combine(Environment.SystemDirectory, "tar.exe");
+            if (File.Exists(tar) && RunArchiver(tar, $"-xf \"{archivePath}\" -C \"{tempDir}\""))
+                return;
+        }
+
+        throw new ArchiverNotFoundException(
+            "未检测到 7-Zip 等解压工具，请先安装 7-Zip 后再拖入安装包，或手动解压后直接将文件夹拖入本窗口。");
+    }
+
+    /// <summary>
+    /// Attempts to install 7-Zip silently using Windows' built-in <c>winget</c>
+    /// CLI so non-technical users can unpack installer packages with one click.
+    /// </summary>
+    public static bool TryInstallSevenZipViaWinget(out string detail)
+    {
+        var winget = FindExecutable("winget.exe");
+        if (winget is null)
+        {
+            detail = "当前系统未安装 winget，请前往 7-zip.org 手动下载安装 7-Zip。";
+            return false;
+        }
+
+        try
+        {
+            using var proc = Process.Start(new ProcessStartInfo
+            {
+                FileName = winget,
+                Arguments = "install -e --id 7zip.7zip --accept-package-agreements --accept-source-agreements --silent",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            });
+            if (proc is null)
+            {
+                detail = "无法启动 winget 进程。";
+                return false;
+            }
+
+            if (!proc.WaitForExit(180_000))
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { }
+                detail = "winget 安装 7-Zip 超时，请检查网络或手动安装 7-Zip。";
+                return false;
+            }
+
+            var sevenZip = FindExecutable(
+                "7z.exe",
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "7-Zip", "7z.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "7-Zip", "7z.exe"));
+            if (sevenZip is not null)
+            {
+                detail = "7-Zip 安装完成。";
+                return true;
+            }
+
+            detail = $"winget 退出码 {proc.ExitCode}，未检测到 7z.exe，请手动安装 7-Zip。";
+            return false;
+        }
+        catch (Exception ex)
+        {
+            detail = "自动安装 7-Zip 失败：" + ex.Message;
+            return false;
+        }
+    }
+
+    private static string? FindExecutable(string fileName, params string[] knownPaths)
+    {
+        foreach (var candidate in knownPaths)
+        {
+            if (!string.IsNullOrWhiteSpace(candidate) && File.Exists(candidate))
+                return candidate;
+        }
+
+        var pathEnv = Environment.GetEnvironmentVariable("PATH");
+        if (!string.IsNullOrWhiteSpace(pathEnv))
+        {
+            foreach (var dir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+            {
+                try
+                {
+                    var full = Path.Combine(dir.Trim(), fileName);
+                    if (File.Exists(full))
+                        return full;
+                }
+                catch
+                {
+                    // Ignore malformed PATH entries.
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static bool RunArchiver(string exePath, string arguments)
+    {
+        try
+        {
+            using var proc = Process.Start(new ProcessStartInfo
+            {
+                FileName = exePath,
+                Arguments = arguments,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            });
+            if (proc is null)
+                return false;
+            if (!proc.WaitForExit(120_000))
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { }
+                return false;
+            }
+
+            return proc.ExitCode == 0;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     // ---- PE64 parsing ----------------------------------------------------

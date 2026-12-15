@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.IO.Compression;
 using System.Text;
 using Fenxiang.Core.Auth;
 
@@ -195,5 +196,32 @@ internal sealed class LocalKeyExtractorTests
         Check.Throws<FormatException>(
             () => LocalKeyExtractor.ExtractFromDirectory(temp.Combine("missing")),
             "missing directory rejected");
+    }
+
+    [Test]
+    public static void LocalKeyExtractor_ImportFromZipArchive_ExtractsAndRoundTrips()
+    {
+        using var temp = new TempDir();
+        var staging = temp.Combine("staging");
+        var pluginsDir = Path.Combine(staging, "plugins");
+        Directory.CreateDirectory(pluginsDir);
+
+        File.WriteAllText(Path.Combine(staging, "auth.key"), BuildAuth3OnlyIni(Auth3()), Encoding.UTF8);
+        File.WriteAllBytes(
+            Path.Combine(pluginsDir, "Nearby" + ".dll"),
+            BuildSyntheticPe64(Seed1(), Seed2(), BaseKey()));
+
+        var zipPath = temp.Combine("installer.zip");
+        ZipFile.CreateFromDirectory(staging, zipPath);
+
+        var appData = temp.Combine("appdata");
+        var writtenPath = LocalKeyExtractor.ImportFromArchiveOrInstaller(zipPath, appData);
+
+        Check.True(File.Exists(writtenPath), "written share.key from zip must exist");
+        var loaded = AuthKeyLoader.LoadKeyBundle(writtenPath);
+        Check.BytesEqual(Auth3(), loaded.Auth3, "zip Auth3");
+        Check.BytesEqual(Seed1(), loaded.Seed1, "zip Seed1");
+        Check.BytesEqual(Seed2(), loaded.Seed2, "zip Seed2");
+        Check.BytesEqual(BaseKey(), loaded.BaseKey, "zip BaseKey");
     }
 }

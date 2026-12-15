@@ -19,10 +19,25 @@ jobs:
     outputs:
       fdd-artifact-id: ${{ steps.upload-fdd.outputs.artifact-id }}
       sc-artifact-id: ${{ steps.upload-sc.outputs.artifact-id }}
+      app-version: ${{ steps.resolve-version.outputs.version }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: resolve-version
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          if ($tag -match '^v?(\d+\.\d+\.\d+)$') {
+            $ver = $Matches[1]
+          } else {
+            [xml]$props = Get-Content Directory.Build.props
+            $ver = $props.Project.PropertyGroup.Version.Trim()
+          }
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Output "Resolved version: v$ver"
 
       - name: Setup .NET 8 SDK
         uses: actions/setup-dotnet@v4
@@ -30,7 +45,7 @@ jobs:
           dotnet-version: '8.0.x'
 
       - name: Build solution (Release)
-        run: dotnet build Fenxiang.sln -c Release
+        run: dotnet build Fenxiang.sln -c Release -p:Version=${{ steps.resolve-version.outputs.version }}
 
       - name: Run unit & compliance tests
         run: dotnet run --project Fenxiang.Tests -c Release --no-build
@@ -39,6 +54,7 @@ jobs:
         run: |
           dotnet publish Fenxiang.App\Fenxiang.App.csproj -c Release -r win-x64 `
             --self-contained false `
+            -p:Version=${{ steps.resolve-version.outputs.version }} `
             -p:PublishSingleFile=true `
             -p:DebugType=None -p:DebugSymbols=false `
             -o dist\win-x64-fdd
@@ -47,6 +63,7 @@ jobs:
         run: |
           dotnet publish Fenxiang.App\Fenxiang.App.csproj -c Release -r win-x64 `
             --self-contained true `
+            -p:Version=${{ steps.resolve-version.outputs.version }} `
             -p:PublishSingleFile=true `
             -p:IncludeNativeLibrariesForSelfExtract=true `
             -p:EnableCompressionInSingleFile=true `
@@ -112,19 +129,20 @@ jobs:
           path: ./unsigned-sc
 
       - name: Package release assets & SHA256SUMS
+        env:
+          APP_VER: ${{ needs.build.outputs.app-version }}
         run: |
           mkdir -p release-assets
-          cp ./unsigned-fdd/fenxiang.exe ./release-assets/fenxiang-win-x64-fdd.exe
-          cp ./unsigned-sc/fenxiang.exe ./release-assets/fenxiang-win-x64-standalone.exe
-          (cd release-assets && sha256sum fenxiang-win-x64-fdd.exe fenxiang-win-x64-standalone.exe > SHA256SUMS.txt)
+          cp ./unsigned-fdd/fenxiang.exe "./release-assets/fenxiang-v${APP_VER}-win-x64-fdd.exe"
+          cp ./unsigned-sc/fenxiang.exe "./release-assets/fenxiang-v${APP_VER}-win-x64-standalone.exe"
+          (cd release-assets && sha256sum "fenxiang-v${APP_VER}-win-x64-fdd.exe" "fenxiang-v${APP_VER}-win-x64-standalone.exe" > SHA256SUMS.txt)
           cat release-assets/SHA256SUMS.txt
 
       - name: Attach assets to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            release-assets/fenxiang-win-x64-fdd.exe
-            release-assets/fenxiang-win-x64-standalone.exe
+            release-assets/*.exe
             release-assets/SHA256SUMS.txt
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -164,11 +182,13 @@ jobs:
           output-artifact-directory: './signed-sc'
 
       - name: Package signed release assets & SHA256SUMS
+        env:
+          APP_VER: ${{ needs.build.outputs.app-version }}
         run: |
           mkdir -p signed-release
-          cp ./signed-fdd/fenxiang.exe ./signed-release/fenxiang-win-x64-fdd.exe
-          cp ./signed-sc/fenxiang.exe ./signed-release/fenxiang-win-x64-standalone.exe
-          (cd signed-release && sha256sum fenxiang-win-x64-fdd.exe fenxiang-win-x64-standalone.exe > SHA256SUMS.txt)
+          cp ./signed-fdd/fenxiang.exe "./signed-release/fenxiang-v${APP_VER}-win-x64-fdd.exe"
+          cp ./signed-sc/fenxiang.exe "./signed-release/fenxiang-v${APP_VER}-win-x64-standalone.exe"
+          (cd signed-release && sha256sum "fenxiang-v${APP_VER}-win-x64-fdd.exe" "fenxiang-v${APP_VER}-win-x64-standalone.exe" > SHA256SUMS.txt)
           cat signed-release/SHA256SUMS.txt
 
       - name: Upload signed artifacts
@@ -183,8 +203,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            signed-release/fenxiang-win-x64-fdd.exe
-            signed-release/fenxiang-win-x64-standalone.exe
+            signed-release/*.exe
             signed-release/SHA256SUMS.txt
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

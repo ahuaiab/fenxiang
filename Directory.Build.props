@@ -1,0 +1,12 @@
+<Project>
+  <PropertyGroup>
+    <Version>0.2.2</Version>
+    <AssemblyVersion>$(Version).0</AssemblyVersion>
+    <FileVersion>$(Version).0</FileVersion>
+    <InformationalVersion>$(Version)</InformationalVersion>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <Product>Fenxiang</Product>
+    <Company>Fenxiang Contributors</Company>
+    <Copyright>Copyright (c) 2026 Fenxiang Contributors</Copyright>
+  </PropertyGroup>
+</Project>

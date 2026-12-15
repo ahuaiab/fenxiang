@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
@@ -43,7 +44,7 @@ internal sealed class StatusSettingsForm : Form
 
         StartupLog.Write("ui.status-settings.open");
 
-        Text = "Fenxiang — 后台服务设置";
+        Text = "Fenxiang " + GetDisplayVersion() + " — 后台服务设置";
         ClientSize = new Size(560, 410);
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
@@ -74,7 +75,7 @@ internal sealed class StatusSettingsForm : Form
             Top = 154,
             Width = 240,
             Height = 27,
-            PlaceholderText = "选择或拖入 Auth3 .key 文件",
+            PlaceholderText = "拖入 .key、安装包(.exe/.zip/.7z) 或解压目录",
         };
 
         var browseButton = new Button { Text = "浏览…", Left = 262, Top = 154, Width = 68, Height = 27 };
@@ -133,7 +134,7 @@ internal sealed class StatusSettingsForm : Form
         _fingerprintValue.Text = BuildFingerprint();
 
         browseButton.Click += (_, _) => BrowseForKey();
-        importButton.Click += (_, _) => _ = ImportKeyAsync(_pathInput.Text.Trim());
+        importButton.Click += (_, _) => _ = ImportPathAutoAsync(_pathInput.Text.Trim());
         extractButton.Click += (_, _) => _ = ExtractFromDirectoryAsync();
         saveButton.Click += async (_, _) => await ChangeSaveDirectoryAsync();
         nameButton.Click += async (_, _) => await ChangeDeviceNameAsync();
@@ -170,6 +171,21 @@ internal sealed class StatusSettingsForm : Form
     }
 
     private static string ExecutablePath => Application.ExecutablePath;
+
+    private static string GetDisplayVersion()
+    {
+        var info = typeof(StatusSettingsForm).Assembly
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        if (!string.IsNullOrWhiteSpace(info))
+        {
+            var plus = info.IndexOf('+');
+            var clean = plus >= 0 ? info[..plus] : info;
+            return "v" + clean.TrimStart('v', 'V');
+        }
+
+        var v = typeof(StatusSettingsForm).Assembly.GetName().Version;
+        return v is null ? "v0.0.0" : $"v{v.Major}.{v.Minor}.{v.Build}";
+    }
 
     private string ServiceIpcPath => SharedDataPaths.IpcPath(_dataDir);
 
@@ -247,16 +263,32 @@ internal sealed class StatusSettingsForm : Form
     {
         using var dialog = new OpenFileDialog
         {
-            Title = "选择 Auth3 密钥文件",
-            Filter = "Auth3 密钥文件 (*.key)|*.key|所有文件 (*.*)|*.*",
+            Title = "选择密钥文件或安装包",
+            Filter = "支持的文件 (*.key;*.exe;*.zip;*.7z)|*.key;*.exe;*.zip;*.7z|所有文件 (*.*)|*.*",
             AutoUpgradeEnabled = false,
         };
 
         if (dialog.ShowDialog(this) == DialogResult.OK)
         {
             _pathInput.Text = dialog.FileName;
-            _ = ImportKeyAsync(dialog.FileName);
+            _ = ImportPathAutoAsync(dialog.FileName);
         }
+    }
+
+    private Task ImportPathAutoAsync(string path)
+    {
+        if (Directory.Exists(path))
+            return ExtractFromDirectoryPathAsync(path);
+
+        var ext = Path.GetExtension(path);
+        if (string.Equals(ext, ".exe", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(ext, ".zip", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(ext, ".7z", StringComparison.OrdinalIgnoreCase))
+        {
+            return ExtractFromInstallerAsync(path);
+        }
+
+        return ImportKeyAsync(path);
     }
 
     private async Task ImportKeyAsync(string path)
@@ -302,10 +334,16 @@ internal sealed class StatusSettingsForm : Form
             return;
         }
 
+        await ExtractFromDirectoryPathAsync(dialog.SelectedPath);
+    }
+
+    private async Task ExtractFromDirectoryPathAsync(string directoryPath)
+    {
         try
         {
             ShowHint("正在从目录提取密钥配置…");
-            var destination = LocalKeyExtractor.ImportFromDirectory(dialog.SelectedPath, _dataDir);
+            var destination = await Task.Run(
+                () => LocalKeyExtractor.ImportFromDirectory(directoryPath, _dataDir)).ConfigureAwait(true);
             _config.Auth3KeyPath = destination;
             _store.Save(_config);
             _pathInput.Text = destination;
@@ -316,6 +354,56 @@ internal sealed class StatusSettingsForm : Form
         catch (Exception ex)
         {
             ShowHint($"目录提取失败：{ex.Message}");
+        }
+    }
+
+    private async Task ExtractFromInstallerAsync(string archivePath, bool allowWingetPrompt = true)
+    {
+        try
+        {
+            ShowHint("正在解包安装包并提取密钥配置，请稍候…");
+            var destination = await Task.Run(
+                () => LocalKeyExtractor.ImportFromArchiveOrInstaller(archivePath, _dataDir)).ConfigureAwait(true);
+            _config.Auth3KeyPath = destination;
+            _store.Save(_config);
+            _pathInput.Text = destination;
+            ShowHint("安装包提取成功，正在重载服务…");
+            await ReloadAsync("已从安装包完成自动配置。");
+            await RefreshStatusAsync();
+        }
+        catch (ArchiverNotFoundException) when (allowWingetPrompt)
+        {
+            var answer = MessageBox.Show(
+                this,
+                "未检测到 7-Zip 解压工具。\n\n是否使用 Windows 自带的 winget 自动安装 7-Zip 并继续配置？\n（点击「否」也可手动解压后直接将文件夹拖入本窗口）",
+                "需要安装 7-Zip",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Question);
+
+            if (answer != DialogResult.Yes)
+            {
+                ShowHint("已取消自动安装；您可安装 7-Zip 后再拖入，或直接拖入解压文件夹。");
+                return;
+            }
+
+            ShowHint("正在通过 winget 自动安装 7-Zip，请稍候…");
+            var (installed, detail) = await Task.Run(() =>
+            {
+                var ok = LocalKeyExtractor.TryInstallSevenZipViaWinget(out var msg);
+                return (ok, msg);
+            }).ConfigureAwait(true);
+
+            if (!installed)
+            {
+                ShowHint(detail);
+                return;
+            }
+
+            await ExtractFromInstallerAsync(archivePath, allowWingetPrompt: false);
+        }
+        catch (Exception ex)
+        {
+            ShowHint($"安装包提取失败：{ex.Message}");
         }
     }
 
@@ -595,17 +683,32 @@ internal sealed class StatusSettingsForm : Form
 
     private void OnFileDragDrop(object? sender, DragEventArgs e)
     {
-        if (e.Data?.GetData(DataFormats.FileDrop) is string[] paths)
+        if (e.Data?.GetData(DataFormats.FileDrop) is string[] paths && paths.Length > 0)
         {
-            var keyFile = paths.FirstOrDefault(p => string.Equals(Path.GetExtension(p), ".key", StringComparison.OrdinalIgnoreCase));
-            if (keyFile is not null)
+            var first = paths[0];
+            if (Directory.Exists(first))
             {
-                _pathInput.Text = keyFile;
-                _ = ImportKeyAsync(keyFile);
+                _pathInput.Text = first;
+                _ = ExtractFromDirectoryPathAsync(first);
+                return;
+            }
+
+            var ext = Path.GetExtension(first);
+            if (string.Equals(ext, ".key", StringComparison.OrdinalIgnoreCase))
+            {
+                _pathInput.Text = first;
+                _ = ImportKeyAsync(first);
+            }
+            else if (string.Equals(ext, ".exe", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(ext, ".zip", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(ext, ".7z", StringComparison.OrdinalIgnoreCase))
+            {
+                _pathInput.Text = first;
+                _ = ExtractFromInstallerAsync(first);
             }
             else
             {
-                ShowHint("请拖入 .key 密钥文件。");
+                ShowHint("请拖入 .key 文件、官方安装包 (.exe/.zip/.7z) 或解压目录。");
             }
         }
     }

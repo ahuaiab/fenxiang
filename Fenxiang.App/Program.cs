@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
+using System.Reflection;
 using System.Security.Principal;
 using System.Text.Json;
 using System.Windows.Forms;
@@ -45,6 +46,14 @@ internal static class Program
 
         // The service body must run before any elevation check and without
         // constructing any WinForms object.
+        if (HasSwitch(args, "--version"))
+        {
+            var info = typeof(Program).Assembly
+                .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+            Console.WriteLine("v" + (string.IsNullOrWhiteSpace(info) ? "0.0.0" : info.TrimStart('v', 'V')));
+            return 0;
+        }
+
         if (HasSwitch(args, "--service"))
             return RunService();
 
