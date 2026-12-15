@@ -1,0 +1,30 @@
+# Build results
+bin/
+obj/
+dist/
+out/
+publish/
+
+# IDE & Editor
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# Local secrets & external key files (NEVER commit)
+*.key
+*.pem
+*.pfx
+*.p12
+ipc.json
+config.json
+service.log
+*.log
+
+# OS files
+Thumbs.db
+Desktop.ini
+.DS_Store

@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>Fenxiang.Radio</RootNamespace>
+    <AssemblyName>Fenxiang.Radio</AssemblyName>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <EnableNETAnalyzers>true</EnableNETAnalyzers>
+    <AnalysisLevel>latest</AnalysisLevel>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Fenxiang.Core\Fenxiang.Core.csproj" />
+  </ItemGroup>
+
+  <!-- Zero external NuGet dependencies: the Windows 10.0.19041 WinRT
+       projections come from the .NET Windows targeting pack. Do not add
+       PackageReference. -->
+
+</Project>

@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>Fenxiang.Tests</RootNamespace>
+    <AssemblyName>Fenxiang.Tests</AssemblyName>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <EnableDefaultCompileItems>true</EnableDefaultCompileItems>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Fenxiang.Core\Fenxiang.Core.csproj" />
+  </ItemGroup>
+
+  <!-- The self-contained runner targets plain net8.0 and intentionally does not
+       pull in the WinForms/WindowsDesktop graph. Compile the real SCM installer
+       source from the App project directly so QueryState() is exercised against
+       the shipped implementation without a project-reference/TFM change (which
+       would also require a NuGet restore). -->
+  <ItemGroup>
+    <Compile Include="..\Fenxiang.App\Service\ServiceInstaller.cs" Link="Service\ServiceInstaller.cs" />
+  </ItemGroup>
+
+  <!-- Zero external NuGet dependencies: this is a self-contained console test
+       runner (OutputType=Exe), not xUnit/NUnit/MSTest. Do not add PackageReference. -->
+
+</Project>

@@ -1,0 +1,152 @@
+name: Build, Test & Sign Fenxiang
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  release:
+    types: [ published ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build & Test (GitHub-Hosted)
+    runs-on: windows-latest
+    outputs:
+      fdd-artifact-id: ${{ steps.upload-fdd.outputs.artifact-id }}
+      sc-artifact-id: ${{ steps.upload-sc.outputs.artifact-id }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build solution (Release)
+        run: dotnet build Fenxiang.sln -c Release
+
+      - name: Run unit & compliance tests
+        run: dotnet run --project Fenxiang.Tests -c Release --no-build
+
+      - name: Publish single-file (FDD)
+        run: |
+          dotnet publish Fenxiang.App\Fenxiang.App.csproj -c Release -r win-x64 `
+            --self-contained false `
+            -p:PublishSingleFile=true `
+            -p:DebugType=None -p:DebugSymbols=false `
+            -o dist\win-x64-fdd
+
+      - name: Publish single-file (Self-Contained)
+        run: |
+          dotnet publish Fenxiang.App\Fenxiang.App.csproj -c Release -r win-x64 `
+            --self-contained true `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:EnableCompressionInSingleFile=true `
+            -p:DebugType=None -p:DebugSymbols=false `
+            -o dist\win-x64
+
+      - name: Generate unsigned SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $files = @(
+            'dist\win-x64-fdd\fenxiang.exe',
+            'dist\win-x64\fenxiang.exe'
+          )
+          $lines = foreach ($f in $files) {
+            $h = (Get-FileHash -Path $f -Algorithm SHA256).Hash
+            "$h  $($f.Replace('\', '/'))"
+          }
+          Set-Content -Path dist\SHA256SUMS.txt -Value $lines -Encoding UTF8
+          Get-Content dist\SHA256SUMS.txt
+
+      - name: Upload unsigned FDD artifact
+        id: upload-fdd
+        uses: actions/upload-artifact@v4
+        with:
+          name: fenxiang-win-x64-fdd-unsigned
+          path: dist/win-x64-fdd/fenxiang.exe
+          if-no-files-found: error
+
+      - name: Upload unsigned Self-Contained artifact
+        id: upload-sc
+        uses: actions/upload-artifact@v4
+        with:
+          name: fenxiang-win-x64-unsigned
+          path: dist/win-x64/fenxiang.exe
+          if-no-files-found: error
+
+      - name: Upload checksums
+        uses: actions/upload-artifact@v4
+        with:
+          name: fenxiang-sha256sums-unsigned
+          path: dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+  # Enabled once SignPath Foundation approves the repository and you set:
+  #   Repository Variable: SIGNPATH_ENABLED = true
+  #   Repository Secrets:  SIGNPATH_API_TOKEN, SIGNPATH_ORG_ID
+  sign:
+    name: Sign via SignPath Foundation
+    needs: build
+    if: ${{ (github.event_name == 'release' || startsWith(github.ref, 'refs/tags/v')) && vars.SIGNPATH_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Sign FDD executable
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
+          organization-id: '${{ secrets.SIGNPATH_ORG_ID }}'
+          project-slug: 'fenxiang'
+          signing-policy-slug: 'release-signing'
+          github-artifact-id: '${{ needs.build.outputs.fdd-artifact-id }}'
+          wait-for-completion: true
+          output-artifact-directory: './signed-fdd'
+
+      - name: Sign Self-Contained executable
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
+          organization-id: '${{ secrets.SIGNPATH_ORG_ID }}'
+          project-slug: 'fenxiang'
+          signing-policy-slug: 'release-signing'
+          github-artifact-id: '${{ needs.build.outputs.sc-artifact-id }}'
+          wait-for-completion: true
+          output-artifact-directory: './signed-sc'
+
+      - name: Package signed release assets & SHA256SUMS
+        run: |
+          mkdir -p signed-release
+          cp ./signed-fdd/fenxiang.exe ./signed-release/fenxiang-win-x64-fdd.exe
+          cp ./signed-sc/fenxiang.exe ./signed-release/fenxiang-win-x64-standalone.exe
+          (cd signed-release && sha256sum fenxiang-win-x64-fdd.exe fenxiang-win-x64-standalone.exe > SHA256SUMS.txt)
+          cat signed-release/SHA256SUMS.txt
+
+      - name: Upload signed artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: fenxiang-win-x64-signed
+          path: signed-release/*
+          if-no-files-found: error
+
+      - name: Attach signed assets to GitHub Release
+        if: ${{ github.event_name == 'release' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            signed-release/fenxiang-win-x64-fdd.exe
+            signed-release/fenxiang-win-x64-standalone.exe
+            signed-release/SHA256SUMS.txt
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

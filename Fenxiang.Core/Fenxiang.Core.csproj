@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>Fenxiang.Core</RootNamespace>
+    <AssemblyName>Fenxiang.Core</AssemblyName>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <EnableNETAnalyzers>true</EnableNETAnalyzers>
+    <AnalysisLevel>latest</AnalysisLevel>
+  </PropertyGroup>
+
+  <!-- Zero external NuGet dependencies: BCL only (System.Security.Cryptography,
+       System.Text.Json, Microsoft.Win32, ...). Do not add PackageReference. -->
+
+</Project>
