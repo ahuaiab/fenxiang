@@ -19,3 +19,20 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+---
+
+Third-Party & Noncommercial Notice
+
+The files under `Fenxiang.Core/StarRiver/` reference the LAN high-speed transfer
+interoperability protocol from **SoulLinkIly/HiShare**
+(Copyright (c) 2026 LCH, https://github.com/SoulLinkIly/HiShare), which is
+licensed under the **PolyForm Noncommercial License 1.0.0**
+(https://polyformproject.org/licenses/noncommercial/1.0.0/).
+
+Accordingly, any distribution of the whole project that includes
+`Fenxiang.Core/StarRiver/` is permitted only for personal and open-source
+noncommercial use. For any commercial use, you must first remove or replace that
+module, or obtain a commercial license from the original author.
+
+See `THIRD_PARTY_NOTICES.md` for full details.
