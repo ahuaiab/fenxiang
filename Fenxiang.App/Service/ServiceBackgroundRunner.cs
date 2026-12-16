@@ -1,7 +1,10 @@
 using System.Globalization;
+using System.Net.NetworkInformation;
 using Fenxiang.App.Services;
+using Fenxiang.App.UI;
 using Fenxiang.Core.Config;
 using Fenxiang.Core.Ipc;
+using Fenxiang.Core.StarRiver;
 using Fenxiang.Radio;
 
 namespace Fenxiang.App.Service;
@@ -43,7 +46,11 @@ public static class ServiceBackgroundRunner
 
         private AppConfig _config = new();
         private ShareReceiveEngine? _rx;
+        private StarRiverIdentity? _lanIdentity;
+        private StarRiverEngine? _lanEngine;
+        private StarRiverDiscovery? _lanDiscovery;
         private int _queueGeneration;
+        private int _networkChangeGeneration;
         private bool _sending;
         private long _receivedSequence;
         private long _sendEventSequence;
@@ -58,8 +65,10 @@ public static class ServiceBackgroundRunner
         {
             StartupLog.UseLogPath(SharedDataPaths.ServiceLogPath(_dataDir));
             WriteTrace("service_start");
+            NativeToastNotifier.EnsureMachineAumidRegistered(_dataDir);
 
             ServiceIpcServer? server = null;
+            NetworkAddressChangedEventHandler? networkHandler = null;
             try
             {
                 server = new ServiceIpcServer(
@@ -69,7 +78,13 @@ public static class ServiceBackgroundRunner
                 WriteTrace("ipc_listening");
 
                 LoadConfig();
+                StartLanChannel();
                 await StartReceiveAsync(ct).ConfigureAwait(false);
+
+                // Physical-NIC topology changes can flip the single-broadcast
+                // decision; reconcile the receive channel after a short debounce.
+                networkHandler = OnNetworkAddressChanged;
+                NetworkChange.NetworkAddressChanged += networkHandler;
 
                 await Task.Delay(Timeout.InfiniteTimeSpan, ct).ConfigureAwait(false);
             }
@@ -85,8 +100,12 @@ public static class ServiceBackgroundRunner
             }
             finally
             {
+                if (networkHandler is not null)
+                    NetworkChange.NetworkAddressChanged -= networkHandler;
+
                 server?.Dispose();
                 _lifetime.Cancel();
+                StopLanChannel();
                 try
                 {
                     await StopReceiveAsync().ConfigureAwait(false);
@@ -97,6 +116,88 @@ public static class ServiceBackgroundRunner
                 }
 
                 WriteTrace("service_stop");
+            }
+        }
+
+        // ---- network-change reconciliation ----------------------------------
+
+        private void OnNetworkAddressChanged(object? sender, EventArgs e)
+        {
+            int generation = Interlocked.Increment(ref _networkChangeGeneration);
+            _ = DebouncedReconcileAsync(generation);
+        }
+
+        private async Task DebouncedReconcileAsync(int generation)
+        {
+            try
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(1000), _lifetime.Token)
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            // A newer network event superseded this one.
+            if (generation != Volatile.Read(ref _networkChangeGeneration))
+                return;
+
+            await ReconcileReceiveChannelAsync(_lifetime.Token).ConfigureAwait(false);
+        }
+
+        private async Task ReconcileReceiveChannelAsync(CancellationToken ct)
+        {
+            bool release = false;
+            try
+            {
+                await _radioGate.WaitAsync(ct).ConfigureAwait(false);
+                release = true;
+
+                // An in-flight send owns the receive channel; its finally block
+                // restores it, so do not fight it here.
+                bool sending;
+                lock (_stateLock)
+                    sending = _sending;
+                if (sending)
+                    return;
+
+                AppConfig config = ConfigSnapshot();
+                bool shouldPause = config.SingleBroadcastPreferLan
+                    && _lanEngine is not null
+                    && _lanDiscovery is not null
+                    && NetworkFilter.GetActivePhysicalSubnets().Count > 0;
+
+                bool rxRunning;
+                lock (_stateLock)
+                    rxRunning = _rx is { IsRunning: true };
+
+                if (shouldPause)
+                {
+                    if (rxRunning)
+                    {
+                        WriteTrace("rx_pause:network_change");
+                        await StopReceiveAsync().ConfigureAwait(false);
+                    }
+                }
+                else if (!rxRunning && HasUsableKey(config))
+                {
+                    WriteTrace("rx_resume:network_change");
+                    await StartReceiveAsync(ct).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                // Service stopping.
+            }
+            catch (Exception ex)
+            {
+                WriteTrace("rx_reconcile_failed:" + ex.GetType().Name);
+            }
+            finally
+            {
+                if (release)
+                    _radioGate.Release();
             }
         }
 
@@ -132,7 +233,8 @@ public static class ServiceBackgroundRunner
             {
                 snapshot = new ServiceStatusSnapshot
                 {
-                    Running = _rx is { IsRunning: true },
+                    Running = (_rx is { IsRunning: true })
+                        || (_lanEngine is not null && _lanDiscovery is not null),
                     Sending = _sending,
                     HasKey = HasUsableKey(_config),
                     StatusText = _statusText,
@@ -156,6 +258,7 @@ public static class ServiceBackgroundRunner
                 WriteTrace("reload");
                 await StopReceiveAsync().ConfigureAwait(false);
                 LoadConfig();
+                StartLanChannel();
                 await StartReceiveAsync(ct).ConfigureAwait(false);
                 return new ServiceIpcResponse { Ok = true };
             }
@@ -369,6 +472,83 @@ public static class ServiceBackgroundRunner
 
             try
             {
+                if (_lanEngine is not null && _lanDiscovery is not null)
+                {
+                    var lanEngine = _lanEngine;
+                    var lanDiscovery = _lanDiscovery;
+                    try
+                    {
+                        var peers = lanDiscovery.GetOnlinePeers()
+                            .Where(static p => p.Accepts)
+                            .ToList();
+                        if (peers.Count == 0)
+                        {
+                            lanDiscovery.TriggerScan();
+                            var deadline = DateTime.UtcNow.AddMilliseconds(1_500);
+                            while (DateTime.UtcNow < deadline)
+                            {
+                                await Task.Delay(150, linked.Token).ConfigureAwait(false);
+                                peers = lanDiscovery.GetOnlinePeers()
+                                    .Where(static p => p.Accepts)
+                                    .ToList();
+                                if (peers.Count > 0)
+                                    break;
+                            }
+                        }
+
+                        var target = peers.FirstOrDefault(
+                                static p => string.Equals(
+                                    p.Kind, "phone", StringComparison.OrdinalIgnoreCase))
+                            ?? peers.FirstOrDefault();
+                        if (target is not null)
+                        {
+                            WriteTrace("lan_tx_start");
+                            SetStatusText("正在通过局域网高速发送...");
+                            var lanRes = await lanEngine
+                                .SendFilesAsync(
+                                    target.Host,
+                                    target.Port,
+                                    target.Name,
+                                    files,
+                                    linked.Token)
+                                .ConfigureAwait(false);
+
+                            var lanResult = new SendResult(
+                                Ok: true,
+                                TargetSummaryHex: string.Empty,
+                                FileCount: lanRes.SentFiles.Count,
+                                TotalBytes: lanRes.TotalBytes,
+                                DfilePercent100: true,
+                                Stage: "lan",
+                                ErrorCode: null);
+                            RecordSendEvent(lanResult);
+                            var txMs = Math.Max(1L, lanRes.ElapsedMs);
+                            var txMb = lanRes.TotalBytes / 1048576.0;
+                            var txMbps = txMb / (txMs / 1000.0);
+                            WriteTrace(string.Format(
+                                CultureInfo.InvariantCulture,
+                                "lan_tx_done:files={0},mb={1:F2},ms={2},mbps={3:F1}",
+                                lanRes.SentFiles.Count,
+                                txMb,
+                                txMs,
+                                txMbps));
+                            UserSessionNotifier.TryNotify(
+                                "Fenxiang — 发送成功（局域网）",
+                                $"已发送 {lanRes.SentFiles.Count} 个文件");
+                            SetStatusText("发送完成");
+                            return lanResult;
+                        }
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        WriteTrace("lan_tx_fallback:" + ex.GetType().Name);
+                    }
+                }
+
                 var engine = new ShareSendEngine(_dataDir);
                 SendResult result = await engine
                     .SendFilesAsync(
@@ -413,6 +593,15 @@ public static class ServiceBackgroundRunner
         private async Task StartReceiveAsync(CancellationToken ct)
         {
             AppConfig config = ConfigSnapshot();
+            if (config.SingleBroadcastPreferLan
+                && _lanEngine is not null
+                && _lanDiscovery is not null
+                && NetworkFilter.GetActivePhysicalSubnets().Count > 0)
+            {
+                WriteTrace("rx_paused:single_broadcast_lan");
+                SetStatusText("局域网高速接收已就绪（单广播模式）");
+                return;
+            }
             if (!HasUsableKey(config))
             {
                 WriteTrace("rx_skipped:no_key");
@@ -487,6 +676,125 @@ public static class ServiceBackgroundRunner
                 // Best effort during stop/reload.
             }
         }
+
+        // ---- LAN (StarRiver 5684) channel ------------------------------------
+
+        private void StartLanChannel()
+        {
+            try
+            {
+                StopLanChannel();
+                var cfg = ConfigSnapshot();
+                var displayName = AppConfig.SanitizeDeviceName(cfg.DeviceName);
+                _lanIdentity = StarRiverIdentity.LoadOrCreate(
+                    Path.Combine(_dataDir, "keys", "starriver_id.pem"));
+                _lanEngine = new StarRiverEngine(
+                    _lanIdentity,
+                    displayName,
+                    () => ResolveReceiveDirectory(ConfigSnapshot()),
+                    ip => _lanDiscovery?.GetPeerNameByHost(ip),
+                    _ => { });
+                _lanEngine.OnIncomingOfferAsync =
+                    static (_, _) => Task.FromResult(true);
+                _lanEngine.ReceiveCompleted += OnLanReceiveCompleted;
+
+                var port = _lanEngine.StartServer(StarRiverDiscovery.Port);
+                _lanDiscovery = new StarRiverDiscovery(_lanIdentity, displayName, port);
+                _lanDiscovery.Start();
+                WriteTrace("lan_started:" + port);
+            }
+            catch (Exception ex)
+            {
+                WriteTrace("lan_start_err:" + ex.GetType().Name);
+                StopLanChannel();
+            }
+        }
+
+        private void StopLanChannel()
+        {
+            var discovery = _lanDiscovery;
+            var engine = _lanEngine;
+            var identity = _lanIdentity;
+            _lanDiscovery = null;
+            _lanEngine = null;
+            _lanIdentity = null;
+
+            if (engine is not null)
+            {
+                engine.ReceiveCompleted -= OnLanReceiveCompleted;
+                try
+                {
+                    engine.Dispose();
+                }
+                catch
+                {
+                    // Best effort during stop/reload.
+                }
+            }
+
+            try
+            {
+                discovery?.Dispose();
+            }
+            catch
+            {
+                // Best effort during stop/reload.
+            }
+
+            try
+            {
+                identity?.Dispose();
+            }
+            catch
+            {
+                // Best effort during stop/reload.
+            }
+        }
+
+        private void OnLanReceiveCompleted(
+            string peerName,
+            string peerIp,
+            StarRiverReceiveResult res)
+        {
+            var rxMs = Math.Max(1L, res.ElapsedMs);
+            var rxMb = res.TotalBytes / 1048576.0;
+            var rxMbps = rxMb / (rxMs / 1000.0);
+            WriteTrace(string.Format(
+                CultureInfo.InvariantCulture,
+                "lan_rx_done:files={0},mb={1:F2},ms={2},mbps={3:F1}",
+                res.SavedFiles.Count,
+                rxMb,
+                rxMs,
+                rxMbps));
+            var saveDir = ResolveReceiveDirectory(ConfigSnapshot());
+            lock (_stateLock)
+            {
+                _receivedSequence++;
+                _lastReceivedBatch = new ServiceReceivedBatch
+                {
+                    Sequence = _receivedSequence,
+                    FileCount = res.SavedFiles.Count,
+                    TotalBytes = res.TotalBytes,
+                    SaveDirectory = saveDir,
+                    FirstFileName = res.SavedFiles.Count > 0
+                        ? Path.GetFileName(res.SavedFiles[0])
+                        : string.Empty,
+                };
+            }
+
+            var body = res.SavedFiles.Count == 1
+                ? Path.GetFileName(res.SavedFiles[0])
+                : $"已自动接收 {res.SavedFiles.Count} 个文件";
+            UserSessionNotifier.TryNotify(
+                "Fenxiang — 已自动接收（局域网）",
+                body,
+                saveDir);
+        }
+
+        private static string ResolveReceiveDirectory(AppConfig cfg)
+            => string.IsNullOrWhiteSpace(cfg.SaveDirectory)
+                ? AppConfig.DefaultSaveDirectory()
+                : cfg.SaveDirectory;
 
         private void LoadConfig()
         {

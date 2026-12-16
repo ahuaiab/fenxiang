@@ -222,17 +222,21 @@ public static class ServiceInstaller
     }
 
     private const string FirewallRuleName = "Fenxiang";
+    private const string LanFirewallRuleName = "Fenxiang LAN 5684";
 
     private static void EnsureFirewallRules(string executablePath)
     {
         RemoveFirewallRules();
         RunNetsh($"advfirewall firewall add rule name=\"{FirewallRuleName}\" dir=in action=allow program=\"{executablePath}\" enable=yes profile=any protocol=TCP");
         RunNetsh($"advfirewall firewall add rule name=\"{FirewallRuleName}\" dir=in action=allow program=\"{executablePath}\" enable=yes profile=any protocol=UDP");
+        RunNetsh($"advfirewall firewall add rule name=\"{LanFirewallRuleName}\" dir=in action=allow enable=yes profile=any protocol=UDP localport=5684");
+        RunNetsh($"advfirewall firewall add rule name=\"{LanFirewallRuleName}\" dir=in action=allow enable=yes profile=any protocol=TCP localport=5684");
     }
 
     private static void RemoveFirewallRules()
     {
         RunNetsh($"advfirewall firewall delete rule name=\"{FirewallRuleName}\"");
+        RunNetsh($"advfirewall firewall delete rule name=\"{LanFirewallRuleName}\"");
     }
 
     private static void RunNetsh(string arguments)

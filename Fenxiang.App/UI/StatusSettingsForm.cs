@@ -32,6 +32,7 @@ internal sealed class StatusSettingsForm : Form
     private readonly Label _hint;
     private readonly TextBox _pathInput;
     private readonly Button _serviceButton;
+    private readonly CheckBox _singleBroadcastBox;
 
     private long? _lastReceivedSequence;
     private long? _lastSendEventSequence;
@@ -45,7 +46,7 @@ internal sealed class StatusSettingsForm : Form
         StartupLog.Write("ui.status-settings.open");
 
         Text = "Fenxiang " + GetDisplayVersion() + " — 后台服务设置";
-        ClientSize = new Size(560, 410);
+        ClientSize = new Size(560, 426);
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
@@ -63,7 +64,7 @@ internal sealed class StatusSettingsForm : Form
         _hint = new Label
         {
             Left = 16,
-            Top = 286,
+            Top = 302,
             Width = 528,
             Height = 108,
             ForeColor = MutedColor,
@@ -101,6 +102,15 @@ internal sealed class StatusSettingsForm : Form
             Height = 34,
             Text = "清理日志",
         };
+        _singleBroadcastBox = new CheckBox
+        {
+            Left = 16,
+            Top = 272,
+            Width = 528,
+            Height = 22,
+            Text = "同局域网仅显示单个广播（关闭重复蓝牙接收，优先 5684 高速通道）",
+            Checked = _config.SingleBroadcastPreferLan,
+        };
 
         Controls.AddRange(new Control[]
         {
@@ -124,6 +134,7 @@ internal sealed class StatusSettingsForm : Form
             sendButton,
             _serviceButton,
             clearLogButton,
+            _singleBroadcastBox,
             _hint,
         });
 
@@ -142,6 +153,13 @@ internal sealed class StatusSettingsForm : Form
         sendButton.Click += (_, _) => PickAndSendFiles();
         _serviceButton.Click += (_, _) => ToggleService();
         clearLogButton.Click += async (_, _) => await ClearLogAsync();
+        _singleBroadcastBox.CheckedChanged += async (_, _) =>
+        {
+            _config.SingleBroadcastPreferLan = _singleBroadcastBox.Checked;
+            _store.Save(_config);
+            ShowHint("广播策略已保存，正在重载服务…");
+            await ReloadAsync("广播策略已更新。");
+        };
         _serviceButton.Text = IsServiceInstalled() ? "卸载 Windows 后台服务" : "安装并启动 Windows 后台服务";
 
         DragEnter += OnFileDragEnter;

@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -419,7 +420,14 @@ public sealed class DfileUdpSender
 {
     private readonly Socket _socket;
     private readonly Action<string>? _onTrace;
+    private readonly byte[] _recvBuffer = new byte[DfileProtocol.MaxDatagram];
     private byte[]? _earlyDoneDatagram;
+
+    [DllImport("winmm.dll", ExactSpelling = true)]
+    private static extern uint timeBeginPeriod(uint uPeriod);
+
+    [DllImport("winmm.dll", ExactSpelling = true)]
+    private static extern uint timeEndPeriod(uint uPeriod);
 
     /// <param name="socket">A UDP socket already <c>Connect</c>ed to the peer.</param>
     /// <param name="peerIp">The exact expected IPv4 peer address.</param>
@@ -464,8 +472,8 @@ public sealed class DfileUdpSender
         _onTrace = onTrace;
         try
         {
-            _socket.SendBufferSize = 4 * 1024 * 1024;
-            _socket.ReceiveBufferSize = 4 * 1024 * 1024;
+            _socket.SendBufferSize = 8 * 1024 * 1024;
+            _socket.ReceiveBufferSize = 8 * 1024 * 1024;
         }
         catch
         {
@@ -541,135 +549,164 @@ public sealed class DfileUdpSender
         var filesById = files.ToDictionary(f => f.FileId);
         var digestById = new Dictionary<int, string>();
 
-        // Adaptive AIMD pacing. Start fast, multiply down on a real drop and
-        // additively ramp back up after a second of clean sending. Pacing is
-        // windowed (100 ms) so a retransmit burst or a scheduling stall can
-        // never leave permanent debt or provoke a huge catch-up burst.
-        double rateBytesPerSec = 8.0 * 1024 * 1024;
-        const double MinRateBytesPerSec = 1.5 * 1024 * 1024;
-        const double MaxRateBytesPerSec = 35.0 * 1024 * 1024;
-        long lastBackoffTick = 0;
-        const int PaceWindowBlocks = 64;
-        const double PaceWindowMs = 100.0;
-        var windowWatch = Stopwatch.StartNew();
-        var cleanWatch = Stopwatch.StartNew();
-        long windowBytes = 0;
-        var sentBlocks = 0;
-        long totalSentBytes = 0;
-        long ackCount = 0;
-        long retryBlocks = 0;
-        long otherKinds = 0;
-        var traceWatch = Stopwatch.StartNew();
-
-        // One reusable frame for every data block: the 8-byte DFile header,
-        // the 6-byte (fileId, sequence) sub-header and the block payload are
-        // written in place, then the exact span is sent. No per-packet arrays.
-        const int dataOffset = DfileProtocol.FrameHeaderSize + DfileProtocol.FileDataHeaderSize;
-        var frameBuffer = new byte[dataOffset + blockSize];
-
-        foreach (var file in files)
+        // Adaptive AIMD pacing with a smooth token bucket. Request 1 ms timer
+        // resolution for the duration of SendFiles so Thread.Sleep does not
+        // oversleep by ~15 ms per tick on Windows' default 15.6 ms clock.
+        var highResTimer = false;
+        if (OperatingSystem.IsWindows())
         {
-            CheckIdentity(file);
-            using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            using (var source = new FileStream(
-                       file.Path, FileMode.Open, FileAccess.Read, FileShare.Read,
-                       bufferSize: 1024 * 1024, FileOptions.SequentialScan))
+            try
             {
-                long remaining = file.Size;
-                uint sequence = 0;
-                while (remaining > 0)
+                highResTimer = timeBeginPeriod(1) == 0;
+            }
+            catch
+            {
+                highResTimer = false;
+            }
+        }
+
+        try
+        {
+            double rateBytesPerSec = 16.0 * 1024 * 1024;
+            const double MinRateBytesPerSec = 1.5 * 1024 * 1024;
+            const double MaxRateBytesPerSec = 65.0 * 1024 * 1024;
+            long lastBackoffTick = 0;
+            const int PaceCheckBlocks = 32;
+            var paceWatch = Stopwatch.StartNew();
+            var lastRefillSec = 0.0;
+            double tokenBytes = 256.0 * 1024.0;
+            var cleanWatch = Stopwatch.StartNew();
+            var sentBlocks = 0;
+            long totalSentBytes = 0;
+            long ackCount = 0;
+            long retryBlocks = 0;
+            long otherKinds = 0;
+            var traceWatch = Stopwatch.StartNew();
+
+            // One reusable frame for every data block: the 8-byte DFile header,
+            // the 6-byte (fileId, sequence) sub-header and the block payload are
+            // written in place, then the exact span is sent. No per-packet arrays.
+            const int dataOffset = DfileProtocol.FrameHeaderSize + DfileProtocol.FileDataHeaderSize;
+            var frameBuffer = new byte[dataOffset + blockSize];
+
+            foreach (var file in files)
+            {
+                CheckIdentity(file);
+                using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                using (var source = new FileStream(
+                           file.Path, FileMode.Open, FileAccess.Read, FileShare.Read,
+                           bufferSize: 1024 * 1024, FileOptions.SequentialScan))
                 {
-                    var take = (int)Math.Min(blockSize, remaining);
-                    ReadExactly(source, frameBuffer.AsSpan(dataOffset, take));
-                    var last = take == remaining;
-                    var flag = last ? (byte)3 : (sequence == 0 ? (byte)0 : (byte)1);
-
-                    WriteDataFrameHeader(
-                        frameBuffer, flag, transId, file.FileId, sequence,
-                        DfileProtocol.FileDataHeaderSize + take);
-                    SendDatagram(frameBuffer.AsSpan(0, dataOffset + take));
-                    hasher.AppendData(frameBuffer.AsSpan(dataOffset, take));
-                    windowBytes += take;
-                    totalSentBytes += take;
-                    remaining -= take;
-                    sequence++;
-                    sentBlocks++;
-
-                    // Every ~93 KB: consume the phone's DataAcks so mid-transfer
-                    // drops on a multi-GB file are retransmitted immediately,
-                    // then apply the adaptive window pacing.
-                    if (sentBlocks % PaceWindowBlocks == 0)
+                    long remaining = file.Size;
+                    uint sequence = 0;
+                    while (remaining > 0)
                     {
-                        DrainAvailableAcks(
-                            transId, filesById, blockSize,
-                            ref rateBytesPerSec, MinRateBytesPerSec, cleanWatch,
-                            ref lastBackoffTick,
-                            ref ackCount, ref retryBlocks, ref otherKinds);
+                        var take = (int)Math.Min(blockSize, remaining);
+                        ReadExactly(source, frameBuffer.AsSpan(dataOffset, take));
+                        var last = take == remaining;
+                        var flag = last ? (byte)3 : (sequence == 0 ? (byte)0 : (byte)1);
 
-                        // One clean 1.5 s: gentle additive increase.
-                        if (cleanWatch.Elapsed.TotalSeconds >= 1.5
-                            && rateBytesPerSec < MaxRateBytesPerSec)
-                        {
-                            rateBytesPerSec = Math.Min(
-                                MaxRateBytesPerSec, rateBytesPerSec + (1.5 * 1024 * 1024));
-                            cleanWatch.Restart();
-                        }
+                        WriteDataFrameHeader(
+                            frameBuffer, flag, transId, file.FileId, sequence,
+                            DfileProtocol.FileDataHeaderSize + take);
+                        SendDatagram(frameBuffer.AsSpan(0, dataOffset + take));
+                        hasher.AppendData(frameBuffer.AsSpan(dataOffset, take));
+                        tokenBytes -= take;
+                        totalSentBytes += take;
+                        remaining -= take;
+                        sequence++;
+                        sentBlocks++;
 
-                        var elapsedMs = windowWatch.Elapsed.TotalMilliseconds;
-                        if (elapsedMs >= PaceWindowMs)
+                        // Every ~46 KB: consume the phone's DataAcks so mid-transfer
+                        // drops on a multi-GB file are retransmitted immediately,
+                        // then apply smooth token-bucket pacing.
+                        if (sentBlocks % PaceCheckBlocks == 0)
                         {
-                            // Start a fresh window instead of accumulating debt
-                            // across stalls or retransmissions.
-                            windowWatch.Restart();
-                            windowBytes = 0;
-                        }
-                        else
-                        {
-                            var targetMs = windowBytes * 1000.0 / rateBytesPerSec;
-                            var debtMs = targetMs - elapsedMs;
+                            DrainAvailableAcks(
+                                transId, filesById, blockSize,
+                                ref rateBytesPerSec, MinRateBytesPerSec, cleanWatch,
+                                ref lastBackoffTick,
+                                ref ackCount, ref retryBlocks, ref otherKinds);
 
-                            // Below one 15.6 ms Windows timer tick a sleep would
-                            // cost ~16 ms for a few ms of debt, so keep the small
-                            // burst credit and continue.
-                            if (debtMs >= 16.0)
-                                Thread.Sleep((int)Math.Min(debtMs, 200.0));
-                        }
+                            // Every clean 0.5 s: ramp up smoothly toward link capacity.
+                            if (cleanWatch.Elapsed.TotalSeconds >= 0.5
+                                && rateBytesPerSec < MaxRateBytesPerSec)
+                            {
+                                rateBytesPerSec = Math.Min(
+                                    MaxRateBytesPerSec, rateBytesPerSec + (3.0 * 1024 * 1024));
+                                cleanWatch.Restart();
+                            }
 
-                        if (traceWatch.Elapsed.TotalSeconds >= 10.0)
-                        {
-                            _onTrace?.Invoke($"tx_dfile_stat:mb={totalSentBytes / (1024 * 1024)},rate_mb={rateBytesPerSec / (1024 * 1024):F1},acks={ackCount},retries={retryBlocks},other={otherKinds}");
-                            traceWatch.Restart();
+                            var nowSec = paceWatch.Elapsed.TotalSeconds;
+                            var deltaSec = nowSec - lastRefillSec;
+                            lastRefillSec = nowSec;
+                            var maxBurst = Math.Max(256.0 * 1024.0, rateBytesPerSec * 0.05);
+                            tokenBytes = Math.Min(maxBurst, tokenBytes + (deltaSec * rateBytesPerSec));
+
+                            if (tokenBytes < 0.0)
+                            {
+                                var waitMs = (-tokenBytes) * 1000.0 / rateBytesPerSec;
+                                if (waitMs >= 2.0)
+                                {
+                                    Thread.Sleep((int)Math.Min(waitMs - 1.0, 100.0));
+                                    var afterSec = paceWatch.Elapsed.TotalSeconds;
+                                    tokenBytes = Math.Min(
+                                        maxBurst,
+                                        tokenBytes + ((afterSec - lastRefillSec) * rateBytesPerSec));
+                                    lastRefillSec = afterSec;
+                                }
+                            }
+
+                            if (traceWatch.Elapsed.TotalSeconds >= 10.0)
+                            {
+                                _onTrace?.Invoke($"tx_dfile_stat:mb={totalSentBytes / (1024 * 1024)},rate_mb={rateBytesPerSec / (1024 * 1024):F1},acks={ackCount},retries={retryBlocks},other={otherKinds}");
+                                traceWatch.Restart();
+                            }
                         }
                     }
                 }
+
+                CheckIdentity(file);
+                digestById[file.FileId] = Convert.ToHexString(hasher.GetHashAndReset()).ToLowerInvariant();
             }
 
-            CheckIdentity(file);
-            digestById[file.FileId] = Convert.ToHexString(hasher.GetHashAndReset()).ToLowerInvariant();
+            // 4) Wait for the full type-6 completion list.
+            DrainAvailableAcks(
+                transId, filesById, blockSize, ref rateBytesPerSec, MinRateBytesPerSec, cleanWatch,
+                ref lastBackoffTick, ref ackCount, ref retryBlocks, ref otherKinds);
+            while (true)
+            {
+                DfileFrame frame;
+                if (_earlyDoneDatagram is not null)
+                {
+                    frame = DfileFrameCodec.DecodeFrame(_earlyDoneDatagram, transId);
+                    _earlyDoneDatagram = null;
+                }
+                else
+                {
+                    frame = ReceiveFrame(
+                        transId, DfileProtocol.KindDone, filesById, blockSize);
+                }
+
+                var doneIds = ParseIdList(frame);
+                if (!doneIds.ToHashSet().SetEquals(expectedIds))
+                    throw new DfileProtocolException("Phone did not confirm every file in the DFile batch");
+                break;
+            }
         }
-
-        // 4) Wait for the full type-6 completion list.
-        DrainAvailableAcks(
-            transId, filesById, blockSize, ref rateBytesPerSec, MinRateBytesPerSec, cleanWatch,
-            ref lastBackoffTick, ref ackCount, ref retryBlocks, ref otherKinds);
-        while (true)
+        finally
         {
-            DfileFrame frame;
-            if (_earlyDoneDatagram is not null)
+            if (highResTimer)
             {
-                frame = DfileFrameCodec.DecodeFrame(_earlyDoneDatagram, transId);
-                _earlyDoneDatagram = null;
+                try
+                {
+                    _ = timeEndPeriod(1);
+                }
+                catch
+                {
+                    // Best effort.
+                }
             }
-            else
-            {
-                frame = ReceiveFrame(
-                    transId, DfileProtocol.KindDone, filesById, blockSize);
-            }
-
-            var doneIds = ParseIdList(frame);
-            if (!doneIds.ToHashSet().SetEquals(expectedIds))
-                throw new DfileProtocolException("Phone did not confirm every file in the DFile batch");
-            break;
         }
 
         // 5) Finish.
@@ -816,7 +853,7 @@ public sealed class DfileUdpSender
             var now = Environment.TickCount64;
             if (now - lastBackoffTick >= 250)
             {
-                rateBytesPerSec = Math.Max(minRateBytesPerSec, rateBytesPerSec * 0.72);
+                rateBytesPerSec = Math.Max(minRateBytesPerSec, rateBytesPerSec * 0.80);
                 lastBackoffTick = now;
             }
 
@@ -1097,11 +1134,10 @@ public sealed class DfileUdpSender
 
     private byte[] ReceiveDatagram()
     {
-        var buffer = new byte[DfileProtocol.MaxDatagram];
         int length;
         try
         {
-            length = _socket.Receive(buffer);
+            length = _socket.Receive(_recvBuffer);
         }
         catch (SocketException error) when (error.SocketErrorCode is SocketError.TimedOut or SocketError.WouldBlock)
         {
@@ -1115,7 +1151,7 @@ public sealed class DfileUdpSender
         if (length <= 0)
             throw new DfileProtocolException("DFile UDP datagram is empty");
         var data = new byte[length];
-        Array.Copy(buffer, data, length);
+        Buffer.BlockCopy(_recvBuffer, 0, data, 0, length);
         return data;
     }
 
@@ -1166,6 +1202,7 @@ public sealed class DfileUdpReceiver
     private readonly string _targetDirectory;
     private readonly int _timeoutMs;
     private readonly int _finishTimeoutMs;
+    private readonly byte[] _recvBuffer = new byte[DfileProtocol.MaxDatagram];
     private IPEndPoint? _peer;
 
     /// <param name="socket">A UDP socket already bound to the local DFile port.</param>
@@ -1193,8 +1230,8 @@ public sealed class DfileUdpReceiver
         // 64 KB receive window during a burst and silently lose datagrams.
         try
         {
-            _socket.ReceiveBufferSize = 4 * 1024 * 1024;
-            _socket.SendBufferSize = 4 * 1024 * 1024;
+            _socket.ReceiveBufferSize = 8 * 1024 * 1024;
+            _socket.SendBufferSize = 8 * 1024 * 1024;
         }
         catch
         {
@@ -1345,7 +1382,7 @@ public sealed class DfileUdpReceiver
                 continue;
             }
 
-            var datagram = ReceiveFrom(out peer);
+            var datagram = ReceiveFromSpan(out peer);
             EnsurePeer(peer);
             if (datagram.Length < DfileProtocol.FrameHeaderSize)
                 throw new DfileProtocolException("DFile data datagram is truncated");
@@ -1385,8 +1422,18 @@ public sealed class DfileUdpReceiver
                     $"Expected a DFile data frame (gotKind={kind} len={datagram.Length})");
             }
 
-            var frame = DfileFrameCodec.DecodeFrame(datagram, transId);
-            StoreDataBlock(frame, states, blockSize);
+            var flag = datagram[1];
+            var sessionId = BinaryPrimitives.ReadUInt16BigEndian(datagram.Slice(2, 2));
+            var frameTransId = BinaryPrimitives.ReadUInt16BigEndian(datagram.Slice(4, 2));
+            var payloadLen = BinaryPrimitives.ReadUInt16BigEndian(datagram.Slice(6, 2));
+            if (datagram.Length != DfileProtocol.FrameHeaderSize + payloadLen)
+                throw new DfileProtocolException("DFile frame length field disagrees with its datagram");
+            if (sessionId != DfileProtocol.SessionId)
+                throw new DfileProtocolException("DFile peer returned a different session");
+            if (frameTransId != transId)
+                throw new DfileProtocolException("DFile peer returned a different transaction");
+
+            StoreDataBlock(datagram[DfileProtocol.FrameHeaderSize..], states, blockSize);
             receivedAnyData = true;
 
             // Request missing blocks in parallel instead of waiting for
@@ -1395,7 +1442,7 @@ public sealed class DfileUdpReceiver
             // the gaps immediately; rate-limit to one feedback per 50 ms so a
             // burst of tail packets cannot flood the phone.
             var nowMs = Environment.TickCount64;
-            if ((frame.Flag & 3) == 3
+            if ((flag & 3) == 3
                 && !all.All(state => state.Complete)
                 && nowMs - lastMissingAckMs >= 50)
             {
@@ -1540,13 +1587,13 @@ public sealed class DfileUdpReceiver
         return full;
     }
 
-    private static void StoreDataBlock(DfileFrame frame, Dictionary<int, ReceiveFileState> states, int blockSize)
+    private static void StoreDataBlock(ReadOnlySpan<byte> payload, Dictionary<int, ReceiveFileState> states, int blockSize)
     {
-        if (frame.Payload.Length < DfileProtocol.FileDataHeaderSize)
+        if (payload.Length < DfileProtocol.FileDataHeaderSize)
             throw new DfileProtocolException("DFile data frame is truncated");
 
-        var fileId = BinaryPrimitives.ReadUInt16BigEndian(frame.Payload.AsSpan(0, 2));
-        var sequence = BinaryPrimitives.ReadUInt32BigEndian(frame.Payload.AsSpan(2, 4));
+        var fileId = BinaryPrimitives.ReadUInt16BigEndian(payload.Slice(0, 2));
+        var sequence = BinaryPrimitives.ReadUInt32BigEndian(payload.Slice(2, 4));
         if (!states.TryGetValue(fileId, out var state))
             throw new DfileProtocolException("DFile data frame has an unknown file ID");
         if (sequence < (uint)state.ExpectedBlocks && state.Received[(int)sequence])
@@ -1568,7 +1615,7 @@ public sealed class DfileUdpReceiver
 
         var offset = (long)sequence * blockSize;
         var expectedLength = (int)Math.Min(blockSize, state.Size - offset);
-        var data = frame.Payload.AsSpan(DfileProtocol.FileDataHeaderSize);
+        var data = payload[DfileProtocol.FileDataHeaderSize..];
         if (data.Length != expectedLength)
             throw new DfileProtocolException("DFile data length disagrees with the file size");
 
@@ -1583,6 +1630,8 @@ public sealed class DfileUdpReceiver
         {
             state.Received[(int)sequence] = true;
             state.ReceivedCount++;
+            if ((int)sequence > state.HighestReceived)
+                state.HighestReceived = (int)sequence;
         }
 
         if (last)
@@ -1755,17 +1804,7 @@ public sealed class DfileUdpReceiver
             if (state.Complete)
                 continue;
 
-            var highest = -1;
-            for (var sequence = state.Received.Length - 1; sequence >= 0; sequence--)
-            {
-                if (state.Received[sequence])
-                {
-                    highest = sequence;
-                    break;
-                }
-            }
-
-            if (highest >= 0 && state.ReceivedCount < highest + 1)
+            if (state.HighestReceived >= 0 && state.ReceivedCount < state.HighestReceived + 1)
                 return true;
         }
 
@@ -1805,14 +1844,13 @@ public sealed class DfileUdpReceiver
         return Convert.ToHexString(hasher.GetHashAndReset()).ToLowerInvariant();
     }
 
-    private byte[] ReceiveFrom(out IPEndPoint peer)
+    private ReadOnlySpan<byte> ReceiveFromSpan(out IPEndPoint peer)
     {
-        var buffer = new byte[DfileProtocol.MaxDatagram];
         EndPoint remote = new IPEndPoint(IPAddress.Any, 0);
         int length;
         try
         {
-            length = _socket.ReceiveFrom(buffer, ref remote);
+            length = _socket.ReceiveFrom(_recvBuffer, ref remote);
         }
         catch (SocketException error) when (error.SocketErrorCode is SocketError.TimedOut or SocketError.WouldBlock)
         {
@@ -1826,9 +1864,13 @@ public sealed class DfileUdpReceiver
         peer = (IPEndPoint)remote;
         if (length <= 0)
             throw new DfileProtocolException("DFile UDP datagram is empty");
-        var data = new byte[length];
-        Array.Copy(buffer, data, length);
-        return data;
+        return _recvBuffer.AsSpan(0, length);
+    }
+
+    private byte[] ReceiveFrom(out IPEndPoint peer)
+    {
+        var span = ReceiveFromSpan(out peer);
+        return span.ToArray();
     }
 
     private void SendTo(byte[] datagram, IPEndPoint peer)
@@ -1878,6 +1920,7 @@ public sealed class DfileUdpReceiver
         public string TempPath { get; }
         public FileStream Stream { get; private set; } = null!;
         public int ReceivedCount { get; set; }
+        public int HighestReceived { get; set; } = -1;
         public bool EndSeen { get; set; }
         public bool Complete => ReceivedCount == ExpectedBlocks && EndSeen;
 

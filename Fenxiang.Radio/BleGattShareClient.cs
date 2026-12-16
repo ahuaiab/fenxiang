@@ -400,6 +400,56 @@ public sealed class BleGattShareClient : IAsyncDisposable, IDisposable
     }
 
     /// <summary>
+    /// Waits for the next 2A01 notification payload without clearing buffered
+    /// notifications and without writing to 2A00.
+    /// </summary>
+    public async Task<byte[]> ReceiveNextAsync(
+        TimeSpan timeout,
+        CancellationToken ct = default)
+    {
+        ValidateTimeout(timeout);
+        ThrowIfDisposed();
+        EnsureConnected();
+
+        using CancellationTokenSource timeoutSource = CreateTimeoutSource(timeout, ct);
+        CancellationToken token = timeoutSource.Token;
+        bool gateAcquired = false;
+
+        try
+        {
+            await _exchangeGate.WaitAsync(token).ConfigureAwait(false);
+            gateAcquired = true;
+            EnsureConnected();
+
+            lock (_notificationSync)
+            {
+                if (_notificationFault is not null)
+                {
+                    throw new RadioException(
+                        RadioFailureReason.BluetoothUnavailable,
+                        _notificationFault);
+                }
+            }
+
+            Task<byte[]> notification = TakeNotificationOrCreateWaiter();
+            return await notification.WaitAsync(token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new RadioException(
+                RadioFailureReason.Timeout,
+                "The BLE GATT notification wait exceeded the requested timeout.");
+        }
+        finally
+        {
+            lock (_notificationSync)
+                _notificationWaiter = null;
+            if (gateAcquired)
+                _exchangeGate.Release();
+        }
+    }
+
+    /// <summary>
     /// Best-effort CCCD unsubscribe, then releases the service and device.
     /// </summary>
     public async ValueTask DisposeAsync()

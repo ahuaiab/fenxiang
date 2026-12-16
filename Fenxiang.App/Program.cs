@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
 using System.Security.Principal;
+using System.Text;
 using System.Text.Json;
 using System.Windows.Forms;
 using Fenxiang.App.Service;
@@ -11,6 +12,7 @@ using Fenxiang.App.UI;
 using Fenxiang.Core.Auth;
 using Fenxiang.Core.Config;
 using Fenxiang.Core.Ipc;
+using Fenxiang.Core.Lan;
 using Fenxiang.Radio;
 
 namespace Fenxiang.App;
@@ -27,6 +29,7 @@ namespace Fenxiang.App;
 /// <list type="bullet">
 /// <item><c>--discover [--auth3 &lt;path&gt;] [--out &lt;jsonPath&gt;] [--scan-timeout-ms &lt;ms&gt;]</c></item>
 /// <item><c>--send &lt;file1&gt; [file2 ...] [--auth3 &lt;path&gt;] [--out &lt;jsonPath&gt;] [--accept-timeout-s &lt;s&gt;]</c></item>
+/// <item><c>--probe-lan [--seconds &lt;s&gt;]</c></item>
 /// </list>
 /// </summary>
 internal static class Program
@@ -71,6 +74,12 @@ internal static class Program
 
         if (HasSwitch(args, "--probe-bt"))
             return RunProbeBt(args);
+
+        if (HasSwitch(args, "--probe-lan"))
+            return RunProbeLan(args);
+
+        if (HasSwitch(args, "--probe-p2p-gc"))
+            return RunProbeP2pGc(args);
 
         if (args.Length > 0 &&
             string.Equals(args[0], "--shell-send", StringComparison.Ordinal))
@@ -277,6 +286,356 @@ internal static class Program
         return 0;
     }
 
+    /// <summary>
+    /// Read-only LAN discovery probe: enumerates the physical IPv4 interfaces,
+    /// announces this machine over CoAP for a bounded number of seconds, and
+    /// prints every peer as it is discovered. No elevation is required.
+    /// </summary>
+    private static int RunProbeLan(string[] args)
+    {
+        var seconds = 12;
+        for (var i = 0; i + 1 < args.Length; i++)
+        {
+            if (string.Equals(args[i], "--seconds", StringComparison.Ordinal) &&
+                int.TryParse(
+                    args[i + 1],
+                    NumberStyles.Integer,
+                    CultureInfo.InvariantCulture,
+                    out var parsed) &&
+                parsed is > 0 and <= 600)
+            {
+                seconds = parsed;
+            }
+        }
+
+        var interfaces = LanSubnetEnumerator.GetPhysicalLanInterfaces();
+        var deviceName = ResolveProbeLanDeviceName();
+        var deviceId = "probe-" + Guid.NewGuid().ToString("N")[..12];
+
+        Console.WriteLine("LAN CoAP probe");
+        Console.WriteLine("  device id  : " + deviceId);
+        Console.WriteLine("  device name: " + MaskForProbe(deviceName));
+        Console.WriteLine("  interfaces : " + interfaces.Count);
+        foreach (var networkInterface in interfaces)
+        {
+            Console.WriteLine(
+                "    " + networkInterface.Name +
+                " | " + networkInterface.LocalAddress +
+                " | mask " + networkInterface.SubnetMask +
+                " | broadcast " + networkInterface.BroadcastAddress);
+        }
+
+        using var service = new LanCoapDiscoveryService(deviceId, deviceName);
+        var sync = new object();
+        var reported = new HashSet<string>(StringComparer.Ordinal);
+        var observed = new List<LanDiscoveredPeer>();
+        var startError = string.Empty;
+
+        service.PeersChanged += (_, _) =>
+        {
+            List<LanDiscoveredPeer> fresh;
+            lock (sync)
+            {
+                fresh = service.GetPeersSnapshot()
+                    .Where(peer => reported.Add(peer.DeviceId))
+                    .ToList();
+                observed.AddRange(fresh);
+            }
+
+            foreach (var peer in fresh)
+                Console.WriteLine(FormatProbeLanPeer(peer));
+        };
+
+        try
+        {
+            service.Start();
+            Console.WriteLine($"  probing for {seconds}s ...");
+        }
+        catch (Exception ex)
+        {
+            startError = ex.GetType().Name + ": " + ex.Message;
+            Console.WriteLine("  start failed: " + startError);
+        }
+
+        if (startError.Length == 0)
+            Thread.Sleep(TimeSpan.FromSeconds(seconds));
+
+        service.Stop();
+
+        List<LanDiscoveredPeer> peers;
+        lock (sync)
+        {
+            foreach (var peer in service.GetPeersSnapshot())
+            {
+                if (!reported.Add(peer.DeviceId))
+                    continue;
+
+                observed.Add(peer);
+                Console.WriteLine(FormatProbeLanPeer(peer));
+            }
+
+            peers = observed.OrderByDescending(peer => peer.LastSeenUtc).ToList();
+        }
+
+        var report = new StringBuilder();
+        report.AppendLine("Fenxiang LAN CoAP probe");
+        report.AppendLine("generated_utc: " + DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
+        report.AppendLine("duration_seconds: " + seconds);
+        report.AppendLine("device_id: " + deviceId);
+        report.AppendLine("device_name: " + MaskForProbe(deviceName));
+        if (startError.Length > 0)
+            report.AppendLine("error: " + startError);
+
+        report.AppendLine("interfaces: " + interfaces.Count);
+        foreach (var networkInterface in interfaces)
+        {
+            report.AppendLine(
+                "  " + networkInterface.Name +
+                " ip=" + networkInterface.LocalAddress +
+                " mask=" + networkInterface.SubnetMask +
+                " broadcast=" + networkInterface.BroadcastAddress);
+        }
+
+        report.AppendLine("peers: " + peers.Count);
+        foreach (var peer in peers)
+        {
+            report.AppendLine(
+                "  name=" + MaskForProbe(peer.DeviceName) +
+                " type=" + peer.DeviceType +
+                " ip=" + peer.WlanIp +
+                " port=" + peer.Port +
+                " capability=" + peer.CapabilityBits +
+                " last_seen_utc=" + peer.LastSeenUtc.ToString("O", CultureInfo.InvariantCulture));
+        }
+
+        Console.WriteLine();
+        Console.Write(report.ToString());
+
+        try
+        {
+            var dataDir = SharedDataPaths.DefaultProgramDataDir();
+            Directory.CreateDirectory(dataDir);
+            var reportPath = Path.Combine(dataDir, "probe-lan.txt");
+            File.WriteAllText(reportPath, report.ToString());
+            Console.WriteLine("report saved: " + reportPath);
+        }
+        catch
+        {
+            // Best effort only; an inaccessible ProgramData must not fail the probe.
+        }
+
+        return 0;
+    }
+
+    private static int RunProbeP2pGc(string[] args)
+    {
+        var mode = "send";
+        var variant = 0;
+        var seconds = 30;
+        string? auth3Path = null;
+
+        try
+        {
+            for (var i = 1; i < args.Length; i++)
+            {
+                var arg = args[i];
+                switch (arg)
+                {
+                    case "--mode":
+                        if (i + 1 >= args.Length)
+                        {
+                            Console.Error.WriteLine("missing value for --mode");
+                            return 2;
+                        }
+
+                        mode = args[++i];
+                        if (!string.Equals(mode, "send", StringComparison.Ordinal) &&
+                            !string.Equals(mode, "recv", StringComparison.Ordinal))
+                        {
+                            Console.Error.WriteLine("invalid --mode (expected send or recv)");
+                            return 2;
+                        }
+
+                        break;
+
+                    case "--variant":
+                        if (i + 1 >= args.Length ||
+                            !int.TryParse(
+                                args[i + 1],
+                                NumberStyles.Integer,
+                                CultureInfo.InvariantCulture,
+                                out variant) ||
+                            variant is < 0 or > 7)
+                        {
+                            Console.Error.WriteLine("invalid --variant (expected 0..7)");
+                            return 2;
+                        }
+
+                        i++;
+                        break;
+
+                    case "--seconds":
+                        if (i + 1 >= args.Length ||
+                            !int.TryParse(
+                                args[i + 1],
+                                NumberStyles.Integer,
+                                CultureInfo.InvariantCulture,
+                                out seconds) ||
+                            seconds is < 5 or > 120)
+                        {
+                            Console.Error.WriteLine("invalid --seconds (expected 5..120)");
+                            return 2;
+                        }
+
+                        i++;
+                        break;
+
+                    case "--auth3":
+                        if (i + 1 >= args.Length)
+                        {
+                            Console.Error.WriteLine("missing value for --auth3");
+                            return 2;
+                        }
+
+                        auth3Path = args[++i];
+                        break;
+
+                    default:
+                        if (arg.StartsWith("--", StringComparison.Ordinal))
+                        {
+                            Console.Error.WriteLine("unknown option: " + arg);
+                            return 2;
+                        }
+
+                        break;
+                }
+            }
+
+            var programDataDir = SharedDataPaths.DefaultProgramDataDir();
+            var sharedConfig = new AppConfigStore(programDataDir).Load();
+            AppConfig config;
+            string? dataDir;
+
+            if (!string.IsNullOrWhiteSpace(sharedConfig.Auth3KeyPath) &&
+                File.Exists(sharedConfig.Auth3KeyPath))
+            {
+                config = sharedConfig;
+                dataDir = programDataDir;
+            }
+            else
+            {
+                var userConfig = new AppConfigStore().Load();
+                if (!string.IsNullOrWhiteSpace(userConfig.Auth3KeyPath) &&
+                    File.Exists(userConfig.Auth3KeyPath))
+                {
+                    config = userConfig;
+                    dataDir = null;
+                }
+                else
+                {
+                    config = sharedConfig;
+                    dataDir = Directory.Exists(
+                        SharedDataPaths.KeysDirectory(programDataDir))
+                        ? programDataDir
+                        : null;
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(auth3Path))
+            {
+                if (!File.Exists(auth3Path))
+                {
+                    Console.Error.WriteLine("auth3 key file not found");
+                    return 2;
+                }
+
+                config.Auth3KeyPath = auth3Path;
+            }
+
+            if (string.IsNullOrWhiteSpace(config.Auth3KeyPath) ||
+                !File.Exists(config.Auth3KeyPath))
+            {
+                Console.Error.WriteLine("missing Auth3 key file (use --auth3 <path>)");
+                return 2;
+            }
+
+            using var cts = new CancellationTokenSource();
+            Console.CancelKeyPress += (_, eventArgs) =>
+            {
+                eventArgs.Cancel = true;
+                cts.Cancel();
+            };
+
+            return P2pGcProbe.RunAsync(
+                    config,
+                    dataDir,
+                    mode,
+                    variant,
+                    seconds,
+                    Console.Out,
+                    cts.Token)
+                .GetAwaiter()
+                .GetResult();
+        }
+        catch (OperationCanceledException)
+        {
+            return 1;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine("probe_err: " + ex.GetType().Name + ": " + ex.Message);
+            return 1;
+        }
+    }
+
+    private static string ResolveProbeLanDeviceName()
+    {
+        try
+        {
+            var config = new AppConfigStore(SharedDataPaths.DefaultProgramDataDir()).Load();
+            if (!string.IsNullOrWhiteSpace(config.DeviceName))
+                return AppConfig.SanitizeDeviceName(config.DeviceName);
+        }
+        catch
+        {
+            // Fall back to the machine name.
+        }
+
+        return Environment.MachineName;
+    }
+
+    private static string FormatProbeLanPeer(LanDiscoveredPeer peer)
+        => "  + name=" + MaskForProbe(peer.DeviceName) +
+           " type=" + peer.DeviceType +
+           " ip=" + peer.WlanIp +
+           " port=" + peer.Port +
+           " capability=" + peer.CapabilityBits;
+
+    /// <summary>
+    /// Keeps a short recognizable prefix/suffix and masks the middle so probe
+    /// output can be shared without exposing a full device name.
+    /// </summary>
+    private static string MaskForProbe(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return "(unknown)";
+
+        var cleaned = new StringBuilder(value.Length);
+        foreach (var ch in value.Trim())
+        {
+            if (!char.IsControl(ch))
+                cleaned.Append(ch);
+        }
+
+        var text = cleaned.ToString();
+        if (text.Length == 0)
+            return "(unknown)";
+        if (text.Length <= 4)
+            return text[..1] + "***";
+
+        return text[..2] + "***" + text[^2..];
+    }
+
     private static int RunImportDir(string[] args)
     {
         string? directoryPath = null;
@@ -362,8 +721,100 @@ internal static class Program
         Application.SetHighDpiMode(HighDpiMode.SystemAware);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        using var popup = new ToastPopupForm(title, body, openDir);
-        Application.Run(popup);
+
+        Icon? appIcon = null;
+        try
+        {
+            try
+            {
+                using var stream = typeof(Program).Assembly
+                    .GetManifestResourceStream("Fenxiang.App.Assets.app.ico");
+                if (stream is not null)
+                    appIcon = new Icon(stream);
+            }
+            catch
+            {
+                appIcon = null;
+            }
+
+            // Clone the shared system icon so the finally block can dispose
+            // every icon this process owns without touching the static one.
+            appIcon ??= (Icon)SystemIcons.Application.Clone();
+
+            using var context = new ApplicationContext();
+            using var icon = new NotifyIcon
+            {
+                Icon = appIcon,
+                Text = "Fenxiang",
+                Visible = true,
+            };
+            using var closeTimer = new System.Windows.Forms.Timer { Interval = 6500 };
+
+            var closed = 0;
+            void CloseNotification()
+            {
+                if (Interlocked.Exchange(ref closed, 1) != 0)
+                    return;
+
+                try
+                {
+                    closeTimer.Stop();
+                    icon.Visible = false;
+                    icon.Dispose();
+                }
+                finally
+                {
+                    Application.ExitThread();
+                }
+            }
+
+            icon.BalloonTipClicked += (_, _) =>
+            {
+                try
+                {
+                    if (!string.IsNullOrWhiteSpace(openDir) &&
+                        (Directory.Exists(openDir) || File.Exists(openDir)))
+                    {
+                        Process.Start(new ProcessStartInfo
+                        {
+                            FileName = openDir,
+                            UseShellExecute = true,
+                        });
+                    }
+                }
+                catch
+                {
+                    // Opening the target is best effort; the balloon still closes.
+                }
+                finally
+                {
+                    CloseNotification();
+                }
+            };
+            icon.BalloonTipClosed += (_, _) => CloseNotification();
+            closeTimer.Tick += (_, _) => CloseNotification();
+            closeTimer.Start();
+
+            icon.ShowBalloonTip(
+                5000,
+                string.IsNullOrWhiteSpace(title) ? "Fenxiang" : title,
+                body,
+                ToolTipIcon.Info);
+
+            Application.Run(context);
+        }
+        catch
+        {
+            // If the tray balloon path cannot start, keep the existing custom
+            // popup as a best-effort fallback instead of failing silently.
+            using var popup = new ToastPopupForm(title, body, openDir);
+            Application.Run(popup);
+        }
+        finally
+        {
+            appIcon?.Dispose();
+        }
+
         return 0;
     }
 

@@ -38,7 +38,6 @@ public sealed class ShareReceiveEngine : IAsyncDisposable, IDisposable
     private static readonly TimeSpan GoStartTimeout = TimeSpan.FromSeconds(25);
     private static readonly TimeSpan ChannelAcceptTimeout = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan PreviewWaitTimeout = TimeSpan.FromSeconds(60);
-    private static readonly TimeSpan BatchWaitTimeout = TimeSpan.FromSeconds(300);
     private const int DtcpReadTimeoutMs = 60000;
     private const int DfileReadTimeoutMs = 60000;
 
@@ -137,6 +136,7 @@ public sealed class ShareReceiveEngine : IAsyncDisposable, IDisposable
                 _goCredentials = await _goHost
                     .StartAsync(GoStartTimeout, lifetime.Token)
                     .ConfigureAwait(false);
+                StartupLog.Write("go_backend:" + _goHost.ActiveBackend);
 
                 _controlListener = new TcpListener(
                     IPAddress.Parse(_goCredentials.Ipv4), 0);
@@ -722,7 +722,7 @@ public sealed class ShareReceiveEngine : IAsyncDisposable, IDisposable
         RaiseStatus("DFile 接收已应答，等待数据传输");
 
         _ = batch.Dfile.Task
-            .WaitAsync(BatchWaitTimeout, ct)
+            .WaitAsync(ct)
             .GetAwaiter()
             .GetResult();
 

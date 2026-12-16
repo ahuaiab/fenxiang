@@ -5,16 +5,19 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using Windows.Devices.WiFiDirect;
+using Windows.Networking.Connectivity;
+using Windows.Networking.NetworkOperators;
 
 namespace Fenxiang.Radio;
 
 /// <summary>
-/// Starts a WinRT Wi-Fi Direct autonomous Group Owner entirely in memory and
-/// waits for the virtual adapter that owns <c>192.168.137.1</c>.
+/// Starts a Group Owner entirely in memory using a WinRT Wi-Fi Direct autonomous
+/// Group Owner advertisement and waits for the virtual adapter that owns
+/// <c>192.168.137.1</c>.
 ///
-/// The legacy GO credentials are generated locally, written only to the
-/// publisher object, then read back after the interface appears. They are
-/// never logged; <see cref="WifiDirectGoCredentials.ToString"/> redacts them.
+/// Credentials are generated locally, written to the advertisement, then read
+/// back after the interface appears. They are never logged;
+/// <see cref="WifiDirectGoCredentials.ToString"/> redacts them.
 /// </summary>
 public sealed class WifiDirectGoHost : IDisposable
 {
@@ -22,6 +25,7 @@ public sealed class WifiDirectGoHost : IDisposable
     private const int GoChannel = 149;
     private const int PollIntervalMilliseconds = 100;
     private const int StopWaitMilliseconds = 2000;
+    private const int TetheringFallbackDelayMilliseconds = 1200;
     private const int PassphraseLength = 8;
     private const string PassphraseAlphabet =
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
@@ -31,12 +35,19 @@ public sealed class WifiDirectGoHost : IDisposable
     private readonly object _sync = new();
 
     private WiFiDirectAdvertisementPublisher? _publisher;
+    private NetworkOperatorTetheringManager? _tetheringManager;
+    private string? _tetheringOriginalSsid;
+    private string? _tetheringOriginalPassphrase;
+    private TetheringWiFiBand _tetheringOriginalBand;
+    private bool _tetheringStartRequested;
     private CancellationTokenSource? _lifetime;
     private bool _startAttempted;
+    private bool _starting;
     private bool _running;
     private bool _stopping;
     private bool _disposed;
     private string? _publisherError;
+    private string _activeBackend = "none";
 
     /// <summary>True after <see cref="StartAsync"/> returned credentials.</summary>
     public bool IsRunning
@@ -49,9 +60,23 @@ public sealed class WifiDirectGoHost : IDisposable
     }
 
     /// <summary>
-    /// Starts the autonomous GO advertisement and polls for the
+    /// Backend that produced the active credentials: <c>"none"</c> before start
+    /// and after <see cref="Stop"/>, or <c>"wifidirect_legacy"</c> while the
+    /// Wi-Fi Direct advertisement is running.
+    /// </summary>
+    public string ActiveBackend
+    {
+        get
+        {
+            lock (_sync)
+                return _activeBackend;
+        }
+    }
+
+    /// <summary>
+    /// Starts the autonomous Wi-Fi Direct GO advertisement and polls for the
     /// <c>192.168.137.1</c> interface. On timeout, cancellation, or publisher
-    /// abort, the publisher is stopped before the exception escapes.
+    /// abort, the advertisement is stopped before the exception escapes.
     /// </summary>
     /// <exception cref="ArgumentOutOfRangeException">When <paramref name="timeout"/> is not positive.</exception>
     /// <exception cref="ObjectDisposedException">When this instance was disposed.</exception>
@@ -76,12 +101,96 @@ public sealed class WifiDirectGoHost : IDisposable
         {
             if (_disposed)
                 throw new ObjectDisposedException(nameof(WifiDirectGoHost));
-            if (_publisher is not null)
+            if (_publisher is not null || _starting)
                 throw new InvalidOperationException("The Wi-Fi Direct GO host is already running.");
 
-            var ssid = CreateSsid();
-            var passphrase = CreatePassphrase();
-            var publisher = new WiFiDirectAdvertisementPublisher();
+            lifetime = new CancellationTokenSource();
+            linked = CancellationTokenSource.CreateLinkedTokenSource(ct, lifetime.Token);
+
+            _lifetime = lifetime;
+            _publisherError = null;
+            _running = false;
+            _stopping = false;
+            _startAttempted = false;
+            _tetheringStartRequested = false;
+            _starting = true;
+            _activeBackend = "none";
+        }
+
+        try
+        {
+            if (!IsExternalWifiConnected())
+            {
+                var tetheringBudget = TimeSpan.FromTicks(timeout.Ticks / 2);
+                if (tetheringBudget > TimeSpan.FromSeconds(8))
+                    tetheringBudget = TimeSpan.FromSeconds(8);
+                if (tetheringBudget < TimeSpan.FromSeconds(2))
+                    tetheringBudget = TimeSpan.FromSeconds(2);
+
+                WifiDirectGoCredentials? tetheringCredentials =
+                    await TryStartTethering5GHzAsync(tetheringBudget, linked.Token)
+                        .ConfigureAwait(false);
+                if (tetheringCredentials is not null)
+                    return tetheringCredentials;
+
+                bool startRequested;
+                lock (_sync)
+                    startRequested = _tetheringStartRequested;
+                if (startRequested)
+                {
+                    // Give the driver a moment to release the virtual adapter
+                    // before the legacy Wi-Fi Direct publisher binds it again.
+                    await Task.Delay(TetheringFallbackDelayMilliseconds, linked.Token)
+                        .ConfigureAwait(false);
+                }
+            }
+
+            return await StartLegacyAsync(timeout, lifetime, linked.Token)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            Stop();
+            throw;
+        }
+        catch (RadioException)
+        {
+            Stop();
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Stop();
+            throw new RadioException(
+                RadioFailureReason.WifiDirectFailed,
+                $"Wi-Fi Direct GO start-up failed ({Describe(ex)}).");
+        }
+        finally
+        {
+            linked.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Original Wi-Fi Direct publisher path. The caller owns
+    /// <paramref name="lifetime"/> and <paramref name="linkedToken"/>; failures
+    /// propagate to <see cref="StartAsync"/>, which performs the cleanup.
+    /// </summary>
+    private async Task<WifiDirectGoCredentials> StartLegacyAsync(
+        TimeSpan timeout,
+        CancellationTokenSource lifetime,
+        CancellationToken linkedToken)
+    {
+        WiFiDirectAdvertisementPublisher publisher;
+        var ssid = CreateSsid();
+        var passphrase = CreatePassphrase();
+
+        lock (_sync)
+        {
+            if (_disposed || _lifetime != lifetime || _stopping)
+                throw new OperationCanceledException(lifetime.Token);
+
+            publisher = new WiFiDirectAdvertisementPublisher();
             var startCalled = false;
 
             try
@@ -100,7 +209,6 @@ public sealed class WifiDirectGoHost : IDisposable
                         "The Wi-Fi Direct legacy settings did not expose a passphrase object.");
                 credential.Password = passphrase;
 
-                lifetime = new CancellationTokenSource();
                 startCalled = true;
                 publisher.Start();
             }
@@ -128,111 +236,304 @@ public sealed class WifiDirectGoHost : IDisposable
             _running = false;
             _stopping = false;
             _startAttempted = true;
-            _lifetime = lifetime;
-            linked = CancellationTokenSource.CreateLinkedTokenSource(ct, lifetime.Token);
+            _starting = false;
+            _activeBackend = "none";
         }
 
         var started = Stopwatch.StartNew();
 
-        try
+        while (true)
         {
-            while (true)
+            linkedToken.ThrowIfCancellationRequested();
+
+            if (started.Elapsed >= timeout)
             {
-                linked.Token.ThrowIfCancellationRequested();
+                throw new RadioException(
+                    RadioFailureReason.Timeout,
+                    $"Wi-Fi Direct GO did not publish {GoIpv4} within {timeout.TotalSeconds:0.###} s.");
+            }
 
-                if (started.Elapsed >= timeout)
-                {
-                    throw new RadioException(
-                        RadioFailureReason.Timeout,
-                        $"Wi-Fi Direct GO did not publish {GoIpv4} within {timeout.TotalSeconds:0.###} s.");
-                }
+            WiFiDirectAdvertisementPublisher current;
+            lock (_sync)
+            {
+                if (_publisher is null || _stopping || _lifetime != lifetime)
+                    throw new OperationCanceledException(lifetime.Token);
+                current = _publisher;
+            }
 
-                WiFiDirectAdvertisementPublisher current;
+            if (current.Status == WiFiDirectAdvertisementPublisherStatus.Aborted)
+            {
+                string error;
+                lock (_sync)
+                    error = _publisherError ?? "unknown";
+                throw new RadioException(
+                    RadioFailureReason.WifiDirectFailed,
+                    $"The Wi-Fi Direct publisher aborted ({error}).");
+            }
+
+            var credentials = ReadCredentials(current);
+            if (credentials is not null)
+            {
                 lock (_sync)
                 {
-                    if (_publisher is null || _stopping || _lifetime != lifetime)
+                    if (_publisher != current || _stopping || _lifetime != lifetime)
                         throw new OperationCanceledException(lifetime.Token);
-                    current = _publisher;
+                    _running = true;
+                    _activeBackend = "wifidirect_legacy";
+                    return credentials;
                 }
-
-                if (current.Status == WiFiDirectAdvertisementPublisherStatus.Aborted)
-                {
-                    string error;
-                    lock (_sync)
-                        error = _publisherError ?? "unknown";
-                    throw new RadioException(
-                        RadioFailureReason.WifiDirectFailed,
-                        $"The Wi-Fi Direct publisher aborted ({error}).");
-                }
-
-                var credentials = ReadCredentials(current);
-                if (credentials is not null)
-                {
-                    lock (_sync)
-                    {
-                        if (_publisher != current || _stopping || _lifetime != lifetime)
-                            throw new OperationCanceledException(lifetime.Token);
-                        _running = true;
-                        return credentials;
-                    }
-                }
-
-                var remaining = timeout - started.Elapsed;
-                if (remaining <= TimeSpan.Zero)
-                    continue;
-
-                var delay = remaining < TimeSpan.FromMilliseconds(PollIntervalMilliseconds)
-                    ? remaining
-                    : TimeSpan.FromMilliseconds(PollIntervalMilliseconds);
-                await Task.Delay(delay, linked.Token).ConfigureAwait(false);
             }
-        }
-        catch (OperationCanceledException)
-        {
-            Stop();
-            throw;
-        }
-        catch (RadioException)
-        {
-            Stop();
-            throw;
-        }
-        catch (Exception ex)
-        {
-            Stop();
-            throw new RadioException(
-                RadioFailureReason.WifiDirectFailed,
-                $"Wi-Fi Direct GO start-up failed ({Describe(ex)}).");
-        }
-        finally
-        {
-            linked.Dispose();
+
+            var remaining = timeout - started.Elapsed;
+            if (remaining <= TimeSpan.Zero)
+                continue;
+
+            var delay = remaining < TimeSpan.FromMilliseconds(PollIntervalMilliseconds)
+                ? remaining
+                : TimeSpan.FromMilliseconds(PollIntervalMilliseconds);
+            await Task.Delay(delay, linkedToken).ConfigureAwait(false);
         }
     }
 
     /// <summary>
-    /// Stops the publisher, waits briefly for the Stopped/Aborted transition,
-    /// detaches the status handler, and releases the publisher projection.
-    /// Safe to call repeatedly.
+    /// True only when a real (non-virtual, non-Wi-Fi-Direct) 802.11 adapter is
+    /// associated, in which case the 5 GHz mobile hotspot must not touch the
+    /// radio and the original Wi-Fi Direct publisher is used immediately.
+    /// </summary>
+    private static bool IsExternalWifiConnected()
+    {
+        NetworkInterface[] interfaces;
+        try
+        {
+            interfaces = NetworkInterface.GetAllNetworkInterfaces();
+        }
+        catch
+        {
+            return false;
+        }
+
+        foreach (var nic in interfaces)
+        {
+            if (nic.NetworkInterfaceType != NetworkInterfaceType.Wireless80211 ||
+                nic.OperationalStatus != OperationalStatus.Up)
+            {
+                continue;
+            }
+
+            string description;
+            try
+            {
+                description = nic.Description;
+            }
+            catch
+            {
+                description = string.Empty;
+            }
+
+            if (description.Contains("Wi-Fi Direct", StringComparison.OrdinalIgnoreCase) ||
+                description.Contains("Virtual", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Attempts to turn the PC into a 5 GHz mobile hotspot and returns its
+    /// credentials once <c>192.168.137.1</c> appears. Returns <c>null</c> on
+    /// any failure or budget expiry so the caller can fall back to Wi-Fi Direct.
+    /// </summary>
+    private async Task<WifiDirectGoCredentials?> TryStartTethering5GHzAsync(
+        TimeSpan budget,
+        CancellationToken ct)
+    {
+        if (budget <= TimeSpan.Zero)
+            return null;
+
+        NetworkOperatorTetheringManager? manager = null;
+        NetworkOperatorTetheringAccessPointConfiguration? original = null;
+        string? originalSsid = null;
+        string? originalPassphrase = null;
+        var originalBand = TetheringWiFiBand.FiveGigahertz;
+        var startRequested = false;
+        var succeeded = false;
+
+        using var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        attempt.CancelAfter(budget);
+
+        try
+        {
+            ConnectionProfile? profile = NetworkInformation.GetInternetConnectionProfile();
+            if (profile is null)
+            {
+                foreach (ConnectionProfile candidate in NetworkInformation.GetConnectionProfiles())
+                {
+                    if (candidate is not null)
+                    {
+                        profile = candidate;
+                        break;
+                    }
+                }
+            }
+
+            if (profile is null)
+                return null;
+
+            manager = NetworkOperatorTetheringManager.CreateFromConnectionProfile(profile);
+            if (manager.TetheringOperationalState == TetheringOperationalState.On)
+                return null;
+
+            original = manager.GetCurrentAccessPointConfiguration();
+            if (!original.IsBandSupported(TetheringWiFiBand.FiveGigahertz))
+                return null;
+
+            originalSsid = original.Ssid;
+            originalPassphrase = original.Passphrase;
+            originalBand = original.Band;
+
+            var ssid = CreateTetheringSsid();
+            var passphrase = CreatePassphrase();
+            var configuration = new NetworkOperatorTetheringAccessPointConfiguration
+            {
+                Ssid = ssid,
+                Passphrase = passphrase,
+                Band = TetheringWiFiBand.FiveGigahertz,
+            };
+
+            // ConfigureAccessPointAsync returns IAsyncAction (void when awaited).
+            await manager.ConfigureAccessPointAsync(configuration)
+                .AsTask(attempt.Token)
+                .ConfigureAwait(false);
+
+            startRequested = true;
+            lock (_sync)
+            {
+                _tetheringManager = manager;
+                _tetheringOriginalSsid = originalSsid;
+                _tetheringOriginalPassphrase = originalPassphrase;
+                _tetheringOriginalBand = originalBand;
+                _tetheringStartRequested = true;
+            }
+
+            var startResult = await manager.StartTetheringAsync()
+                .AsTask(attempt.Token)
+                .ConfigureAwait(false);
+            if (startResult.Status != TetheringOperationStatus.Success)
+                return null;
+
+            var started = Stopwatch.StartNew();
+            while (true)
+            {
+                attempt.Token.ThrowIfCancellationRequested();
+
+                WifiDirectGoCredentials? credentials =
+                    ReadTetheringCredentials(ssid, passphrase);
+                if (credentials is not null)
+                {
+                    lock (_sync)
+                    {
+                        if (!ReferenceEquals(_tetheringManager, manager))
+                            return null;
+                        _running = true;
+                        _activeBackend = "tethering_5ghz";
+                        succeeded = true;
+                        return credentials;
+                    }
+                }
+
+                var remaining = budget - started.Elapsed;
+                if (remaining <= TimeSpan.Zero)
+                    return null;
+
+                var delay = remaining < TimeSpan.FromMilliseconds(PollIntervalMilliseconds)
+                    ? remaining
+                    : TimeSpan.FromMilliseconds(PollIntervalMilliseconds);
+                await Task.Delay(delay, attempt.Token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return null;
+        }
+        catch (Exception) when (!ct.IsCancellationRequested)
+        {
+            return null;
+        }
+        finally
+        {
+            if (!succeeded)
+            {
+                lock (_sync)
+                {
+                    if (ReferenceEquals(_tetheringManager, manager))
+                    {
+                        _tetheringManager = null;
+                        _tetheringOriginalSsid = null;
+                        _tetheringOriginalPassphrase = null;
+                    }
+                }
+
+                if (startRequested && manager is not null)
+                {
+                    try
+                    {
+                        manager.StopTetheringAsync()
+                            .AsTask()
+                            .Wait(StopWaitMilliseconds);
+                    }
+                    catch
+                    {
+                        // Best effort; the fallback publisher must still run.
+                    }
+
+                    TryRestoreTetheringConfiguration(
+                        manager, originalSsid, originalPassphrase, originalBand);
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Stops the active backend, waits briefly for the Stopped/Aborted
+    /// transition, detaches the status handler, and releases the publisher
+    /// projection. Safe to call repeatedly.
     /// </summary>
     public void Stop()
     {
         WiFiDirectAdvertisementPublisher? publisher;
+        NetworkOperatorTetheringManager? tetheringManager;
+        string? tetheringSsid;
+        string? tetheringPassphrase;
+        TetheringWiFiBand tetheringBand;
         CancellationTokenSource? lifetime;
         bool startAttempted;
 
         lock (_sync)
         {
             publisher = _publisher;
+            tetheringManager = _tetheringManager;
+            tetheringSsid = _tetheringOriginalSsid;
+            tetheringPassphrase = _tetheringOriginalPassphrase;
+            tetheringBand = _tetheringOriginalBand;
             lifetime = _lifetime;
             startAttempted = _startAttempted;
 
             _publisher = null;
+            _tetheringManager = null;
+            _tetheringOriginalSsid = null;
+            _tetheringOriginalPassphrase = null;
+            _tetheringStartRequested = false;
             _lifetime = null;
             _startAttempted = false;
+            _starting = false;
             _running = false;
             _stopping = true;
             _publisherError = null;
+            _activeBackend = "none";
         }
 
         try
@@ -245,50 +546,67 @@ public sealed class WifiDirectGoHost : IDisposable
         }
         lifetime?.Dispose();
 
-        if (publisher is null)
-            return;
-
-        if (startAttempted)
+        if (tetheringManager is not null)
         {
             try
             {
-                publisher.Stop();
+                tetheringManager.StopTetheringAsync()
+                    .AsTask()
+                    .Wait(StopWaitMilliseconds);
             }
             catch
             {
-                // Still detach and release below.
+                // Best effort; the user configuration is restored below.
             }
+
+            TryRestoreTetheringConfiguration(
+                tetheringManager, tetheringSsid, tetheringPassphrase, tetheringBand);
         }
 
-        var wait = Stopwatch.StartNew();
-        while (wait.ElapsedMilliseconds < StopWaitMilliseconds)
+        if (publisher is not null)
         {
-            WiFiDirectAdvertisementPublisherStatus status;
+            if (startAttempted)
+            {
+                try
+                {
+                    publisher.Stop();
+                }
+                catch
+                {
+                    // Still detach and release below.
+                }
+            }
+
+            var wait = Stopwatch.StartNew();
+            while (wait.ElapsedMilliseconds < StopWaitMilliseconds)
+            {
+                WiFiDirectAdvertisementPublisherStatus status;
+                try
+                {
+                    status = publisher.Status;
+                }
+                catch
+                {
+                    break;
+                }
+
+                if (status is WiFiDirectAdvertisementPublisherStatus.Stopped
+                    or WiFiDirectAdvertisementPublisherStatus.Aborted)
+                {
+                    break;
+                }
+
+                Thread.Sleep(50);
+            }
+
             try
             {
-                status = publisher.Status;
+                publisher.StatusChanged -= OnPublisherStatusChanged;
             }
             catch
             {
-                break;
+                // Best effort.
             }
-
-            if (status is WiFiDirectAdvertisementPublisherStatus.Stopped
-                or WiFiDirectAdvertisementPublisherStatus.Aborted)
-            {
-                break;
-            }
-
-            Thread.Sleep(50);
-        }
-
-        try
-        {
-            publisher.StatusChanged -= OnPublisherStatusChanged;
-        }
-        catch
-        {
-            // Best effort.
         }
     }
 
@@ -458,7 +776,96 @@ public sealed class WifiDirectGoHost : IDisposable
         return new string(chars);
     }
 
+    private static string CreateTetheringSsid()
+    {
+        Span<byte> random = stackalloc byte[3];
+        RandomNumberGenerator.Fill(random);
+        // Windows mobile hotspot rejects a "DIRECT-" SSID (error 31); plain
+        // random names work for both the hotspot and the peer.
+        return "Fenxiang-" + Convert.ToHexString(random);
+    }
+
+    private static WifiDirectGoCredentials? ReadTetheringCredentials(
+        string ssid, string passphrase)
+    {
+        byte[] passphraseBytes = Encoding.ASCII.GetBytes(passphrase);
+        if (!IsPrintableAscii(passphraseBytes))
+            return null;
+
+        NetworkInterface[] interfaces;
+        try
+        {
+            interfaces = NetworkInterface.GetAllNetworkInterfaces();
+        }
+        catch
+        {
+            return null;
+        }
+
+        foreach (var nic in interfaces)
+        {
+            if (nic.OperationalStatus != OperationalStatus.Up || !OwnsGoAddress(nic))
+                continue;
+
+            byte[] mac6;
+            try
+            {
+                mac6 = nic.GetPhysicalAddress().GetAddressBytes();
+            }
+            catch
+            {
+                continue;
+            }
+
+            if (mac6.Length != 6 || !IsNonzeroUnicast(mac6))
+                continue;
+
+            try
+            {
+                return new WifiDirectGoCredentials(
+                    mac6,
+                    Encoding.UTF8.GetBytes(ssid),
+                    passphraseBytes,
+                    GoIpv4,
+                    GoChannel);
+            }
+            catch (ArgumentException)
+            {
+                continue;
+            }
+        }
+
+        return null;
+    }
+
     // ---- cleanup helpers -------------------------------------------------
+
+    private static void TryRestoreTetheringConfiguration(
+        NetworkOperatorTetheringManager manager,
+        string? ssid,
+        string? passphrase,
+        TetheringWiFiBand band)
+    {
+        if (string.IsNullOrEmpty(ssid) || string.IsNullOrEmpty(passphrase))
+            return;
+
+        try
+        {
+            var restore = new NetworkOperatorTetheringAccessPointConfiguration
+            {
+                Ssid = ssid,
+                Passphrase = passphrase,
+                Band = band,
+            };
+            manager.ConfigureAccessPointAsync(restore)
+                .AsTask()
+                .Wait(StopWaitMilliseconds);
+        }
+        catch
+        {
+            // Best effort: a failed restore must not break shutdown.
+        }
+    }
 
     private static void TryStopPublisher(WiFiDirectAdvertisementPublisher publisher)
     {

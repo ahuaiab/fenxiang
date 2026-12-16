@@ -59,7 +59,7 @@ public sealed class ShareSendEngine
     private static readonly TimeSpan TcpAcceptTimeout = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan DtcpOperationTimeout = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan Dtcp600FixedPortTimeout = TimeSpan.FromSeconds(30);
-    private static readonly TimeSpan DfilePercentTimeout = TimeSpan.FromSeconds(180);
+    private static readonly TimeSpan DfilePercentTimeout = TimeSpan.FromSeconds(300);
     private static readonly UTF8Encoding Utf8 = new(false, true);
 
     private readonly string? _dataDirectory;
@@ -236,6 +236,7 @@ public sealed class ShareSendEngine
             // GO startup overlapped the GATT discovery and four-step handshake.
             stage = "wifi_direct";
             WifiDirectGoCredentials go = await goStart.ConfigureAwait(false);
+            StartupLog.Write("go_backend:" + goHost.ActiveBackend);
             stage = "tcp_listen";
             listener = new TcpListener(IPAddress.Parse(go.Ipv4), 0);
             listener.Start(1);

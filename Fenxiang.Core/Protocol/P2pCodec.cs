@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -488,6 +489,432 @@ public static class P2pCodec
     private static void WriteAscii(Stream stream, string text)
         => stream.Write(Encoding.ASCII.GetBytes(text));
 
+    /// <summary>Header value used by the Wi-Fi ability Mode-2 control exchange.</summary>
+    public const int WifiAbilityHeader = 4;
+
+    private static readonly int[] Channels24GhzTable =
+        { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13 };
+
+    private static readonly int[] Channels5GhzTable =
+        { 36, 40, 44, 48, 149, 153, 157, 161, 165 };
+
+    /// <summary>
+    /// Strictly decodes a received header-4 Wi-Fi ability frame (Mode-2 only).
+    /// </summary>
+    public static WifiAbilityInfo DecodeWifiAbility(
+        byte[] controlFrameBytes, ReadOnlySpan<byte> context32)
+    {
+        ArgumentNullException.ThrowIfNull(controlFrameBytes);
+        if (context32.Length != 32)
+            throw new ArgumentException(
+                "Mode-2 decoding requires a negotiated 32-byte context",
+                nameof(context32));
+
+        var frame = CcmpCodec.DecodeControlFrame(controlFrameBytes);
+        if (frame.Header != WifiAbilityHeader)
+            throw new UnsupportedControlExchangeException(
+                "WifiAbility must use the header-4 envelope");
+
+        var plain = DecryptGoInfoPayload(frame, context32.ToArray());
+        IReadOnlyList<CcmpFrame> outer;
+        try
+        {
+            outer = ControlCrypto.DecodeRecords(plain);
+        }
+        catch (CcmpException ex)
+        {
+            throw new UnsupportedControlExchangeException(
+                "Malformed WifiAbility outer records", ex);
+        }
+
+        if (outer.Count != 1 || outer[0].Type != 1)
+            throw new UnsupportedControlExchangeException(
+                "WifiAbility must contain one kind-1 outer record");
+
+        var outerBody = outer[0].Body;
+        var cursor = 0;
+        var first = CcmpCodec.DecodeEa(outerBody, cursor, out cursor)
+            ?? throw new UnsupportedControlExchangeException(
+                "WifiAbility outer record is missing its leading property");
+        int commonResourceAbility;
+        int channelType;
+        if (first == 101)
+        {
+            // Captured shape: 101, common resource ability, channel type.
+            commonResourceAbility =
+                CcmpCodec.DecodeEa(outerBody, cursor, out cursor)
+                ?? throw new UnsupportedControlExchangeException(
+                    "WifiAbility is missing the common resource ability");
+            channelType = CcmpCodec.DecodeEa(outerBody, cursor, out cursor)
+                ?? throw new UnsupportedControlExchangeException(
+                    "WifiAbility is missing the channel type");
+        }
+        else
+        {
+            // The 101 prefix is optional; the leading EA is the channel type
+            // and the cursor already points at the inner Type == 3 record.
+            commonResourceAbility = 0;
+            channelType = first;
+        }
+
+        IReadOnlyList<CcmpFrame> inner;
+        try
+        {
+            inner = ControlCrypto.DecodeRecords(outerBody[cursor..]);
+        }
+        catch (CcmpException ex)
+        {
+            throw new UnsupportedControlExchangeException(
+                "Malformed WifiAbility inner records", ex);
+        }
+
+        if (inner.Count != 1 || inner[0].Type != 3)
+            throw new UnsupportedControlExchangeException(
+                "WifiAbility must contain one kind-3 inner record");
+
+        var body = inner[0].Body;
+        var properties = new List<KeyValuePair<int, int>>();
+        var channels24 = new List<int>();
+        var channels5 = new List<int>();
+        var hasPeer = false;
+        byte peerFlags = 0;
+        var innerCursor = 0;
+
+        while (innerCursor < body.Length)
+        {
+            var id = CcmpCodec.DecodeEa(body, innerCursor, out innerCursor)
+                ?? throw new UnsupportedControlExchangeException(
+                    "WifiAbility inner record has a truncated identifier");
+
+            if (id == 13)
+            {
+                if (innerCursor + 14 > body.Length ||
+                    body[innerCursor] != 0x0d)
+                    throw new UnsupportedControlExchangeException(
+                        "WifiAbility peer summary is malformed");
+                peerFlags = body[innerCursor + 13];
+                // Skip marker, the 12 summary bytes, and the flags byte.
+                innerCursor += 14;
+                hasPeer = true;
+                continue;
+            }
+
+            var value = CcmpCodec.DecodeEa(body, innerCursor, out innerCursor)
+                ?? throw new UnsupportedControlExchangeException(
+                    "WifiAbility inner record has a truncated value");
+            properties.Add(new KeyValuePair<int, int>(id, value));
+            if (id == 5)
+                AddChannelBits(value, Channels5GhzTable, channels5);
+            else if (id == 12)
+                AddChannelBits(value, Channels24GhzTable, channels24);
+        }
+
+        if (!hasPeer)
+            throw new UnsupportedControlExchangeException(
+                "WifiAbility is missing the peer summary record");
+
+        return new WifiAbilityInfo(
+            commonResourceAbility,
+            channelType,
+            properties,
+            channels24,
+            channels5,
+            peerFlags);
+    }
+
+    /// <summary>
+    /// Encodes the header-4 Wi-Fi ability request as a Mode-2 control frame.
+    /// </summary>
+    public static byte[] EncodeWifiAbilityRequest(
+        ReadOnlySpan<byte> localSummary6,
+        ReadOnlySpan<byte> peerSummary6,
+        int actualRole,
+        int expectRole,
+        int prop15Value,
+        byte peerFlags,
+        ReadOnlySpan<byte> context32,
+        ReadOnlySpan<byte> seed16,
+        int commonResourceAbility = 0x0ae5,
+        int channelType = 3)
+    {
+        if (localSummary6.Length != 6)
+            throw new ArgumentException(
+                "Local summary must contain six bytes", nameof(localSummary6));
+        if (peerSummary6.Length != 6)
+            throw new ArgumentException(
+                "Peer summary must contain six bytes", nameof(peerSummary6));
+        CheckModeTwoInputs(context32, seed16);
+
+        using var innerStream = new MemoryStream();
+        WriteEaPair(innerStream, 14, 0);
+        WriteEaPair(innerStream, 15, prop15Value);
+        WriteEaPair(innerStream, 1, 0);
+        WriteEaPair(innerStream, 2, 0);
+        WriteEaPair(innerStream, 3, 1);
+        WriteEaPair(innerStream, 4, 1);
+        WriteEaPair(innerStream, 6, 1);
+        WriteEaPair(innerStream, 12, 0x1fff);
+        WriteEaPair(innerStream, 5, 0x1ff);
+        WriteEaPair(innerStream, 7, 0);
+        WriteEaPair(innerStream, 9, actualRole);
+        WriteEaPair(innerStream, 11, 0);
+        WriteEaPair(innerStream, 10, expectRole);
+        WriteEaPair(innerStream, 17, 1);
+        WriteEaPair(innerStream, 18, 0);
+        innerStream.Write(CcmpCodec.EncodeEa(13));
+        innerStream.WriteByte(0x0d);
+        innerStream.Write(localSummary6);
+        innerStream.Write(peerSummary6);
+        innerStream.WriteByte(peerFlags);
+
+        var innerFrame = CcmpCodec.EncodeFrame(
+            new CcmpFrame(3, innerStream.ToArray()));
+
+        using var outerStream = new MemoryStream();
+        outerStream.Write(CcmpCodec.EncodeEa(101));
+        outerStream.Write(CcmpCodec.EncodeEa(commonResourceAbility));
+        outerStream.Write(CcmpCodec.EncodeEa(channelType));
+        outerStream.Write(innerFrame);
+
+        var plain = CcmpCodec.EncodeFrame(
+            new CcmpFrame(1, outerStream.ToArray()));
+        return ControlCrypto.EncodeModeTwoControl(
+            plain, context32.ToArray(), seed16.ToArray(), WifiAbilityHeader);
+    }
+
+    /// <summary>
+    /// Encodes the header-4 AP-conflict acknowledgement as a Mode-2 control frame.
+    /// </summary>
+    public static byte[] EncodeApConflictAck(
+        ReadOnlySpan<byte> context32, ReadOnlySpan<byte> seed16)
+    {
+        CheckModeTwoInputs(context32, seed16);
+
+        using var bodyStream = new MemoryStream();
+        bodyStream.Write(CcmpCodec.EncodeEa(3));
+        bodyStream.Write(CcmpCodec.EncodeEa(2));
+        var plain = CcmpCodec.EncodeFrame(
+            new CcmpFrame(2, bodyStream.ToArray()));
+        return ControlCrypto.EncodeModeTwoControl(
+            plain, context32.ToArray(), seed16.ToArray(), WifiAbilityHeader);
+    }
+
+    /// <summary>
+    /// Best-effort, never-throwing description of a control frame. Never emits
+    /// SSID bytes, passphrases, or MAC addresses.
+    /// </summary>
+    public static string DescribeControlFrame(
+        byte[] controlFrameBytes, ReadOnlySpan<byte> context32)
+    {
+        try
+        {
+            var frame = CcmpCodec.DecodeControlFrame(controlFrameBytes);
+            var plain = context32.Length == 32 && frame.Metadata.Type == 2
+                ? DecryptGoInfoPayload(frame, context32.ToArray())
+                : frame.Payload;
+
+            IReadOnlyList<CcmpFrame> records;
+            try
+            {
+                records = ControlCrypto.DecodeRecords(plain);
+            }
+            catch (CcmpException)
+            {
+                return $"header={frame.Header} meta={frame.Metadata.Type} plain_len={plain.Length} types=[]";
+            }
+
+            var typeParts = new List<string>(records.Count);
+            foreach (var record in records)
+                typeParts.Add(record.Type.ToString(CultureInfo.InvariantCulture));
+            var types = string.Join(",", typeParts);
+
+            if (frame.Header == WifiAbilityHeader)
+            {
+                string? strictError = null;
+                try
+                {
+                    var ability =
+                        DecodeWifiAbility(controlFrameBytes, context32);
+                    return $"header={frame.Header} meta={frame.Metadata.Type} types=[{types}] {ability}";
+                }
+                catch (UnsupportedControlExchangeException ex)
+                {
+                    // Keep the message for the loose header-4 fallback.
+                    strictError = ex.Message;
+                }
+                catch (ArgumentException ex)
+                {
+                    // Keep the message for the loose header-4 fallback.
+                    strictError = ex.Message;
+                }
+
+                if (strictError is not null &&
+                    records.Count == 1 && records[0].Type == 2)
+                {
+                    var eas = new List<string>();
+                    var eaBody = records[0].Body;
+                    var eaCursor = 0;
+                    while (eaCursor < eaBody.Length)
+                    {
+                        int? value;
+                        try
+                        {
+                            value = CcmpCodec.DecodeEa(
+                                eaBody, eaCursor, out eaCursor);
+                        }
+                        catch (Exception)
+                        {
+                            break;
+                        }
+                        if (value is null)
+                            break;
+                        eas.Add(value.Value.ToString(
+                            CultureInfo.InvariantCulture));
+                    }
+                    return $"header={frame.Header} meta={frame.Metadata.Type} types=[{types}] plain_len={plain.Length} ea=[{string.Join(",", eas)}]";
+                }
+
+                if (strictError is not null &&
+                    records.Count == 1 && records[0].Type == 1)
+                {
+                    var loose = DescribeWifiAbilityLoose(
+                        records[0].Body, strictError);
+                    return $"header={frame.Header} meta={frame.Metadata.Type} types=[{types}] plain_len={plain.Length} {loose}";
+                }
+                // Fall through to the generic description for other shapes.
+            }
+
+            if (frame.Header == GoInfoHeader &&
+                records.Count == 1 &&
+                records[0].Type is 3 or 10)
+            {
+                var info = ParseGoInfoText(records[0].Body);
+                return $"header={frame.Header} meta={frame.Metadata.Type} tag={records[0].Type} GoInfo(ipv4={info.Ipv4}, channel={info.Channel}, port={info.Port}, ssid_bytes={info.Ssid.Length}, pass_bytes={info.Passphrase.Length})";
+            }
+
+            return $"header={frame.Header} meta={frame.Metadata.Type} plain_len={plain.Length} types=[{types}]";
+        }
+        catch (Exception ex)
+        {
+            return $"raw_len={controlFrameBytes?.Length ?? 0} err={ex.GetType().Name}";
+        }
+    }
+
+    private static string DescribeWifiAbilityLoose(
+        byte[] outerBody, string strictErr)
+    {
+        // The strict decoder expects one property-101 prefix; real devices may
+        // send any other leading EA sequence. Only a leading 101 indicates the
+        // captured three-EA prefix; otherwise the first EA is already the
+        // channel type and the rest is the inner Type == 3 record.
+        var prefix = new List<string>();
+        var cursor = 0;
+        int? first = null;
+        try
+        {
+            first = CcmpCodec.DecodeEa(outerBody, cursor, out cursor);
+        }
+        catch (Exception)
+        {
+            first = null;
+        }
+
+        if (first is not null)
+        {
+            prefix.Add(first.Value.ToString(CultureInfo.InvariantCulture));
+            if (first.Value == 101)
+            {
+                // Record up to two more prefix EAs after the 101 (total three).
+                for (var index = 1; index < 3 && cursor < outerBody.Length; index++)
+                {
+                    int? value;
+                    try
+                    {
+                        value = CcmpCodec.DecodeEa(
+                            outerBody, cursor, out cursor);
+                    }
+                    catch (Exception)
+                    {
+                        break;
+                    }
+                    if (value is null)
+                        break;
+                    prefix.Add(
+                        value.Value.ToString(CultureInfo.InvariantCulture));
+                }
+            }
+        }
+
+        var inner = new List<string>();
+        var props = new List<string>();
+        try
+        {
+            var records = ControlCrypto.DecodeRecords(outerBody[cursor..]);
+            foreach (var record in records)
+            {
+                if (record.Type != 3)
+                    continue;
+
+                var body = record.Body;
+                var innerCursor = 0;
+                while (innerCursor < body.Length)
+                {
+                    var id = CcmpCodec.DecodeEa(
+                        body, innerCursor, out innerCursor);
+                    if (id is null)
+                        break;
+
+                    if (id == 13)
+                    {
+                        if (body.Length - innerCursor < 14)
+                        {
+                            inner.Add(
+                                $"13=(rem={body.Length - innerCursor})");
+                            break;
+                        }
+                        // Marker plus the 12 summary bytes and flags byte.
+                        // Never print the summary (device/MAC) bytes.
+                        inner.Add(
+                            $"13=(marker=0x{body[innerCursor]:x2},flags=0x{body[innerCursor + 13]:x2})");
+                        innerCursor += 14;
+                        continue;
+                    }
+
+                    var value = CcmpCodec.DecodeEa(
+                        body, innerCursor, out innerCursor);
+                    if (value is null)
+                    {
+                        props.Add($"{id}=?");
+                        break;
+                    }
+                    props.Add($"{id}={value}");
+                }
+            }
+        }
+        catch (CcmpException)
+        {
+            // Keep whatever prefix/properties were readable.
+        }
+
+        return $"prefix=[{string.Join(",", prefix)}] inner=[{string.Join(",", inner)}] props=[{string.Join(",", props)}] strict_err={strictErr}";
+    }
+
+    private static void WriteEaPair(Stream stream, int id, int value)
+    {
+        stream.Write(CcmpCodec.EncodeEa(id));
+        stream.Write(CcmpCodec.EncodeEa(value));
+    }
+
+    private static void AddChannelBits(
+        int mask, int[] table, List<int> channels)
+    {
+        for (var index = 0; index < table.Length; index++)
+        {
+            if ((mask & (1 << index)) != 0)
+                channels.Add(table[index]);
+        }
+    }
+
     private static UnsupportedControlExchangeException MalformedGoInfo()
         => new("GoInfo text is malformed");
 }
@@ -512,4 +939,30 @@ public sealed record GoInfo(
            + ", channel=" + Channel
            + ", port=" + Port
            + ")";
+}
+
+/// <summary>
+/// Parsed Wi-Fi ability advertised by the peer. <see cref="ToString"/>
+/// deliberately omits any credential or hardware identifiers.
+/// </summary>
+public sealed record WifiAbilityInfo(
+    int CommonResourceAbility,
+    int ChannelType,
+    IReadOnlyList<KeyValuePair<int, int>> Properties,
+    IReadOnlyList<int> Channels24Ghz,
+    IReadOnlyList<int> Channels5Ghz,
+    byte PeerFlags)
+{
+    private const byte Support5GFlag = 0x80;
+    private const byte PcFlag = 0x40;
+    private const byte PcRequestFlag = 0x20;
+
+    public bool IsSupport5G => (PeerFlags & Support5GFlag) != 0;
+
+    public bool IsPc => (PeerFlags & PcFlag) != 0;
+
+    public bool IsPcRequest => (PeerFlags & PcRequestFlag) != 0;
+
+    public override string ToString()
+        => $"WifiAbility(common=0x{CommonResourceAbility:x}, chType={ChannelType}, 5g={IsSupport5G}, pc={IsPc}, pcReq={IsPcRequest}, flags=0x{PeerFlags:x2}, ch24=[{string.Join(",", Channels24Ghz)}], ch5=[{string.Join(",", Channels5Ghz)}], props=[{string.Join(",", Properties.Select(p => $"{p.Key}={p.Value}"))}])";
 }

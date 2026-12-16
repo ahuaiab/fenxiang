@@ -51,6 +51,12 @@ public sealed class AppConfig
     public bool AutoAcceptInbound { get; set; } = true;
 
     /// <summary>
+    /// 默认 <c>true</c>：当物理局域网在线且 5684 局域网通道运行中时，暂停被动的
+    /// 蓝牙 <c>0e50</c> 广播，避免手机「华为分享」列表中同时出现两个同名设备。
+    /// </summary>
+    public bool SingleBroadcastPreferLan { get; set; } = true;
+
+    /// <summary>
     /// Whether the Explorer file context menu "发送" is registered.
     /// Default <c>true</c>.
     /// </summary>
