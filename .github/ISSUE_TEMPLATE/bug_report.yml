@@ -1,0 +1,73 @@
+name: "Bug 反馈 / Bug Report"
+description: "反馈传输失败、设备不可见、通知异常或服务问题（附脱敏日志）"
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ## 日志收集（3 步）
+        1. 打开「Fenxiang 后台服务设置」窗口，点击 **「清理日志」** 清空历史记录。
+        2. 复现一次需要反馈的问题。
+        3. 将以下两个已脱敏的纯文本日志拖入下方「脱敏日志文件」输入框上传：
+           - `%PROGRAMDATA%\Fenxiang\service.log`（后台服务与传输主日志，最关键）
+           - `%LOCALAPPDATA%\Fenxiang\startup.log`（界面 / 右键发送 / 桌面通知日志）
+
+        > ⚠️ **切勿上传** `share.key`、`config.json`、`ipc.json` 或任何私钥 / 密钥文件。
+        > 若发现安全漏洞，请按 [SECURITY.md](SECURITY.md) 通过 GitHub Security Advisories 私密反馈，勿公开提交。
+  - type: input
+    id: version
+    attributes:
+      label: "Fenxiang 版本"
+      placeholder: "例如：v0.3.0（可查看设置窗口标题或运行 fenxiang.exe --version）"
+    validations:
+      required: true
+  - type: dropdown
+    id: scenario
+    attributes:
+      label: "问题场景"
+      options:
+        - "同局域网 5684：手机发电脑"
+        - "同局域网 5684：电脑发手机"
+        - "跨网 BLE+Wi-Fi Direct：手机发电脑"
+        - "跨网 BLE+Wi-Fi Direct：电脑发手机"
+        - "设备搜索不到或显示重复广播"
+        - "安装、后台服务或密钥提取"
+        - "桌面通知或界面异常"
+        - "其他"
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: "运行环境"
+      value: |
+        Windows 版本（如 Win11 23H2 / Win10 22H2）：
+        蓝牙网卡型号（如 Intel AX211 / MediaTek MT7922）：
+        手机型号与系统版本（如 Mate 80 / HarmonyOS 6.0）：
+        是否开启 VPN / 代理 / 虚拟机（如 Clash / Tailscale / Hyper-V）：
+        同局域网单广播开关状态（默认开启 / 已关闭）：
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: "问题描述与复现步骤"
+      placeholder: "请简述操作步骤、实际现象与报错提示"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: "脱敏日志文件"
+      description: "可将 %PROGRAMDATA%\\Fenxiang\\service.log 与 %LOCALAPPDATA%\\Fenxiang\\startup.log 直接拖入下方输入框上传，或粘贴相关片段。"
+      placeholder: "请将 service.log 和 startup.log 拖入此处上传..."
+    validations:
+      required: false
+  - type: checkboxes
+    id: privacy_check
+    attributes:
+      label: "隐私与安全确认"
+      options:
+        - label: "我已确认上传内容不包含 share.key、config.json、ipc.json、私钥或其他敏感凭据"
+          required: true

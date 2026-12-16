@@ -85,6 +85,22 @@ dotnet publish Fenxiang.App\Fenxiang.App.csproj -c Release -r win-x64 --self-con
 
 ---
 
+## 问题反馈与日志提交
+
+- **4 步日志收集与提交指引**：
+  1. 打开「Fenxiang 后台服务设置」窗口，点击 **「清理日志」** 清空历史记录。
+  2. 复现一次需要反馈的问题（发送、接收或通知异常等）。
+  3. 获取以下两个已脱敏的纯文本日志（可通过 `Win + R` 打开对应目录）：
+     - 后台服务与传输主日志（最关键）：`%PROGRAMDATA%\Fenxiang\service.log`（`Win + R` 输入 `%PROGRAMDATA%\Fenxiang`）
+     - 界面 / 右键发送 / 桌面通知日志：`%LOCALAPPDATA%\Fenxiang\startup.log`（`Win + R` 输入 `%LOCALAPPDATA%\Fenxiang`）
+  4. 前往 GitHub 仓库的 **Issues → New issue → Bug 反馈** 模板上传这两个日志文件，并注明：Fenxiang 版本（窗口标题或 `fenxiang.exe --version`）、Windows 版本、蓝牙网卡型号、手机型号与系统版本，以及传输场景（同局域网 5684 / 跨网 BLE+Wi-Fi Direct）。
+- **隐私与安全提示**：
+  - 上述两个日志仅记录 UTC 时间戳、事件标签与脱敏统计，不包含密钥、热点口令、蓝牙 MAC 原文、文件名或用户路径，可安全公开提交。
+  - **切勿上传** `share.key`、`config.json`、`ipc.json` 或任何私钥/密钥文件。
+  - 若发现安全漏洞，请按 [SECURITY.md](SECURITY.md) 通过 GitHub Security Advisories 私密反馈，勿公开提交。
+
+---
+
 ## 许可证与代码签名
 
 - 除 `Fenxiang.Core/StarRiver/` 外，本项目自研代码采用 [MIT License](LICENSE) 开源。
