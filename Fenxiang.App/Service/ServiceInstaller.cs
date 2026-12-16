@@ -159,7 +159,7 @@ public static class ServiceInstaller
             }
         }
 
-        EnsureFirewallRules(executablePath);
+        _ = EnsureFirewallRules(executablePath);
 
         using (service)
         {
@@ -224,13 +224,21 @@ public static class ServiceInstaller
     private const string FirewallRuleName = "Fenxiang";
     private const string LanFirewallRuleName = "Fenxiang LAN 5684";
 
-    private static void EnsureFirewallRules(string executablePath)
+    public static bool EnsureFirewallRules(string executablePath)
     {
+        if (!OperatingSystem.IsWindows()
+            || string.IsNullOrWhiteSpace(executablePath)
+            || !File.Exists(executablePath))
+        {
+            return false;
+        }
+
         RemoveFirewallRules();
-        RunNetsh($"advfirewall firewall add rule name=\"{FirewallRuleName}\" dir=in action=allow program=\"{executablePath}\" enable=yes profile=any protocol=TCP");
-        RunNetsh($"advfirewall firewall add rule name=\"{FirewallRuleName}\" dir=in action=allow program=\"{executablePath}\" enable=yes profile=any protocol=UDP");
-        RunNetsh($"advfirewall firewall add rule name=\"{LanFirewallRuleName}\" dir=in action=allow enable=yes profile=any protocol=UDP localport=5684");
-        RunNetsh($"advfirewall firewall add rule name=\"{LanFirewallRuleName}\" dir=in action=allow enable=yes profile=any protocol=TCP localport=5684");
+        bool addTcpApp = RunNetsh($"advfirewall firewall add rule name=\"{FirewallRuleName}\" dir=in action=allow program=\"{executablePath}\" enable=yes profile=any protocol=TCP");
+        bool addUdpApp = RunNetsh($"advfirewall firewall add rule name=\"{FirewallRuleName}\" dir=in action=allow program=\"{executablePath}\" enable=yes profile=any protocol=UDP");
+        bool addUdp5684 = RunNetsh($"advfirewall firewall add rule name=\"{LanFirewallRuleName}\" dir=in action=allow enable=yes profile=any protocol=UDP localport=5684");
+        bool addTcp5684 = RunNetsh($"advfirewall firewall add rule name=\"{LanFirewallRuleName}\" dir=in action=allow enable=yes profile=any protocol=TCP localport=5684");
+        return addTcpApp && addUdpApp && addUdp5684 && addTcp5684;
     }
 
     private static void RemoveFirewallRules()
@@ -239,7 +247,7 @@ public static class ServiceInstaller
         RunNetsh($"advfirewall firewall delete rule name=\"{LanFirewallRuleName}\"");
     }
 
-    private static void RunNetsh(string arguments)
+    private static bool RunNetsh(string arguments)
     {
         try
         {
@@ -253,11 +261,12 @@ public static class ServiceInstaller
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
             });
-            process?.WaitForExit(5000);
+            return process is not null && process.WaitForExit(5000) && process.ExitCode == 0;
         }
         catch
         {
             // Best effort: never block service installation/removal if firewall service is disabled.
+            return false;
         }
     }
 

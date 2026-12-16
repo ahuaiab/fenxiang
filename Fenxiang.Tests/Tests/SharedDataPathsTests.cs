@@ -224,4 +224,23 @@ internal sealed class SharedDataPathsTests
             () => ServiceInstaller.InstallAndStart(temp.Combine("missing.exe")),
             "a missing exe is rejected before touching the SCM");
     }
+
+    [Test]
+    public static void ServiceInstaller_EnsureFirewallRules_MissingPath_ReturnsFalseWithoutThrowing()
+    {
+        using var temp = new TempDir();
+
+        Check.False(
+            ServiceInstaller.EnsureFirewallRules(""),
+            "an empty path must be rejected without touching the real firewall");
+        Check.False(
+            ServiceInstaller.EnsureFirewallRules(null!),
+            "a null path must be rejected without touching the real firewall");
+        Check.False(
+            ServiceInstaller.EnsureFirewallRules("   "),
+            "a whitespace path must be rejected without touching the real firewall");
+        Check.False(
+            ServiceInstaller.EnsureFirewallRules(temp.Combine("missing.exe")),
+            "a missing exe must be rejected without touching the real firewall");
+    }
 }

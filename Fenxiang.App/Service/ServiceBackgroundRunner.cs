@@ -67,6 +67,16 @@ public static class ServiceBackgroundRunner
             WriteTrace("service_start");
             NativeToastNotifier.EnsureMachineAumidRegistered(_dataDir);
 
+            var processPath = Environment.ProcessPath;
+            if (!string.IsNullOrWhiteSpace(processPath))
+            {
+                _ = Task.Run(() =>
+                {
+                    var synced = ServiceInstaller.EnsureFirewallRules(processPath);
+                    WriteTrace(synced ? "firewall_sync_ok" : "firewall_sync_skipped");
+                }, CancellationToken.None);
+            }
+
             ServiceIpcServer? server = null;
             NetworkAddressChangedEventHandler? networkHandler = null;
             try
@@ -697,6 +707,7 @@ public static class ServiceBackgroundRunner
                 _lanEngine.OnIncomingOfferAsync =
                     static (_, _) => Task.FromResult(true);
                 _lanEngine.ReceiveCompleted += OnLanReceiveCompleted;
+                _lanEngine.ReceiveFailed += OnLanReceiveFailed;
 
                 var port = _lanEngine.StartServer(StarRiverDiscovery.Port);
                 _lanDiscovery = new StarRiverDiscovery(_lanIdentity, displayName, port);
@@ -722,6 +733,7 @@ public static class ServiceBackgroundRunner
             if (engine is not null)
             {
                 engine.ReceiveCompleted -= OnLanReceiveCompleted;
+                engine.ReceiveFailed -= OnLanReceiveFailed;
                 try
                 {
                     engine.Dispose();
@@ -789,6 +801,13 @@ public static class ServiceBackgroundRunner
                 "Fenxiang — 已自动接收（局域网）",
                 body,
                 saveDir);
+        }
+
+        private void OnLanReceiveFailed(string stage, string errorType)
+        {
+            WriteTrace("lan_rx_err:" + stage + ":" + errorType);
+            if (!string.Equals(stage, "handshake", StringComparison.Ordinal))
+                SetStatusText("局域网接收失败: " + errorType);
         }
 
         private static string ResolveReceiveDirectory(AppConfig cfg)

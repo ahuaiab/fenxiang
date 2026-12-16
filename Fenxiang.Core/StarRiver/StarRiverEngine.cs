@@ -359,6 +359,7 @@ public sealed class StarRiverEngine : IDisposable
     public event Action<StarRiverTransferProgress>? ProgressChanged;
     public event Action<string, string, StarRiverReceiveResult>? ReceiveCompleted;
     public event Action<string>? LogMessage;
+    public event Action<string, string>? ReceiveFailed;
 
     public StarRiverEngine(
         StarRiverIdentity identity,
@@ -441,6 +442,7 @@ public sealed class StarRiverEngine : IDisposable
         public string PeerName = "";
         public bool PeerApple;
         public bool Accepted;
+        public bool DataChannelConnected;
     }
 
     private async Task HandleIncomingClientAsync(TcpClient client, CancellationToken ct)
@@ -449,10 +451,11 @@ public sealed class StarRiverEngine : IDisposable
         string peerIp = channel.PeerIp;
         string peerName = _resolvePeerName(peerIp) ?? peerIp;
         bool handshakeDone = false;
+        ReceiveSession? session = null;
         try
         {
             LogMessage?.Invoke($"[5684接收] 收到连接: {peerName} ({peerIp})");
-            var session = await AcceptHandshakeAsync(channel, peerName, ct);
+            session = await AcceptHandshakeAsync(channel, peerName, ct);
             handshakeDone = true;
             peerName = session.PeerName;
 
@@ -493,10 +496,15 @@ public sealed class StarRiverEngine : IDisposable
             {
                 LogMessage?.Invoke($"[5684接收] 失败 ({peerName}): {ex.Message}");
                 ProgressChanged?.Invoke(new StarRiverTransferProgress("recv", peerName, peerIp, "", 0, 0, 0, true, false, $"接收失败: {ex.Message}"));
+                try { ReceiveFailed?.Invoke(session?.DataChannelConnected == true ? "transfer" : "data_connect", ex.GetType().Name); } catch { }
             }
             else
             {
                 LogMessage?.Invoke($"[5684探针] 连接结束 ({peerName}): {ex.Message}");
+                if (!(channel.IsEof && ex is TimeoutException))
+                {
+                    try { ReceiveFailed?.Invoke("handshake", ex.GetType().Name); } catch { }
+                }
             }
         }
     }
@@ -761,6 +769,7 @@ public sealed class StarRiverEngine : IDisposable
                 if (fileChan == null && fileListener != null && fileListener.Pending())
                 {
                     fileChan = BufferedTcpChannel.FromAccepted(await fileListener.AcceptTcpClientAsync(ct));
+                    session.DataChannelConnected = true;
                     fileListener.Stop(); fileListener = null;
                     progressed = true;
                     lastActivity = DateTime.UtcNow;
