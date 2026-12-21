@@ -88,6 +88,7 @@ public static class ServiceBackgroundRunner
                 WriteTrace("ipc_listening");
 
                 LoadConfig();
+                NetworkFilter.ExcludedAdapterIdsProvider = WindowsNetworkProfileHelper.GetWwanAdapterIds;
                 StartLanChannel();
                 await StartReceiveAsync(ct).ConfigureAwait(false);
 
@@ -116,6 +117,7 @@ public static class ServiceBackgroundRunner
                 server?.Dispose();
                 _lifetime.Cancel();
                 StopLanChannel();
+                NetworkFilter.ExcludedAdapterIdsProvider = null;
                 try
                 {
                     await StopReceiveAsync().ConfigureAwait(false);

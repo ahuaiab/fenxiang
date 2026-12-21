@@ -43,6 +43,13 @@ public static class LanSubnetEnumerator
         "ZeroTier",
         "Loopback",
         "Pseudo",
+        "WWAN",
+        "Mobile Broadband",
+        "Cellular",
+        "MBIM",
+        "手机网络",
+        "移动宽带",
+        "蜂窝",
     };
 
     private static readonly HashSet<NetworkInterfaceType> PhysicalInterfaceTypes = new()
@@ -183,6 +190,14 @@ public static class LanSubnetEnumerator
         if (string.IsNullOrEmpty(value))
         {
             return false;
+        }
+
+        // Reuse the shared whole-token aware cellular/WWAN matcher so short
+        // tokens like "LTE"/"4G" can never misfire on a physical adapter name
+        // such as "Realtek" ("Rea[lte]k").
+        if (Fenxiang.Core.StarRiver.NetworkFilter.IsCellularOrWwanName(value))
+        {
+            return true;
         }
 
         foreach (string fragment in IgnoredNameFragments)

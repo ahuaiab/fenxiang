@@ -38,11 +38,14 @@ public sealed class ShareReceiveEngine : IAsyncDisposable, IDisposable
     private static readonly TimeSpan GoStartTimeout = TimeSpan.FromSeconds(25);
     private static readonly TimeSpan ChannelAcceptTimeout = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan PreviewWaitTimeout = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan GoIdleTimeout = TimeSpan.FromSeconds(45);
+    private static readonly TimeSpan PostTransferGoGrace = TimeSpan.FromSeconds(4);
     private const int DtcpReadTimeoutMs = 60000;
     private const int DfileReadTimeoutMs = 60000;
 
     private readonly SemaphoreSlim _lifecycle = new(1, 1);
     private readonly SemaphoreSlim _bleGate = new(1, 1);
+    private readonly SemaphoreSlim _goGate = new(1, 1);
     private readonly object _sync = new();
     private readonly List<TcpListener> _channelListeners = new();
     private readonly List<Socket> _activeSockets = new();
@@ -50,6 +53,7 @@ public sealed class ShareReceiveEngine : IAsyncDisposable, IDisposable
 
     private CancellationTokenSource? _lifetime;
     private Task? _acceptLoop;
+    private Task? _keepaliveLoop;
     private BleGattShareServer? _gattServer;
     private IBleAdvertiser? _advertiser;
     private WifiDirectGoHost? _goHost;
@@ -64,6 +68,16 @@ public sealed class ShareReceiveEngine : IAsyncDisposable, IDisposable
     private bool _disposed;
     private BleAdvertisementConfig? _lastAdvConfig;
     private string _statusText = "已停止";
+
+    // ---- on-demand GO session state -------------------------------------
+    // Guarded by _sync unless noted otherwise.
+    private AppConfig? _activeConfig;
+    private CancellationTokenSource? _goSessionCts;
+    private Task<bool>? _goStartTask;
+    private Task? _goWatchdogTask;
+    private int _goGeneration;
+    private int _activeControlConnections;
+    private long _lastGoActivityTick;
 
     /// <summary>Raised after one complete batch has been persisted.</summary>
     public event Action<ReceivedBatchResult>? OnFilesReceived;
@@ -104,6 +118,8 @@ public sealed class ShareReceiveEngine : IAsyncDisposable, IDisposable
     /// Loads the local identity, the external Auth3 key and the local Bluetooth
     /// MAC, then starts the passive advertisement and the auto-receive loop.
     /// Returns once the receiver is ready; the loop runs in the background.
+    /// No Wi-Fi Direct GO is started here: the GO is created on demand when a
+    /// peer actually queries for it, and torn down after the transfer/idle.
     /// </summary>
     public async Task StartAsync(AppConfig config, CancellationToken ct)
     {
@@ -129,19 +145,9 @@ public sealed class ShareReceiveEngine : IAsyncDisposable, IDisposable
 
             var lifetime = new CancellationTokenSource();
             _lifetime = lifetime;
+            _activeConfig = config.Clone();
             try
             {
-                RaiseStatus("正在启动 Wi-Fi Direct GO");
-                _goHost = new WifiDirectGoHost();
-                _goCredentials = await _goHost
-                    .StartAsync(GoStartTimeout, lifetime.Token)
-                    .ConfigureAwait(false);
-                StartupLog.Write("go_backend:" + _goHost.ActiveBackend);
-
-                _controlListener = new TcpListener(
-                    IPAddress.Parse(_goCredentials.Ipv4), 0);
-                _controlListener.Start(4);
-
                 RaiseStatus("正在启动 FE35 GATT 接收服务");
                 _gattServer = new BleGattShareServer();
                 _gattServer.OnWriteReceived += OnGattWriteAsync;
@@ -158,22 +164,23 @@ public sealed class ShareReceiveEngine : IAsyncDisposable, IDisposable
                 StartupLog.Write("rx_adv_backend:" + _advertiser.BackendName);
 
                 lock (_sync)
+                {
                     _running = true;
-                _acceptLoop = Task.Run(
-                    () => AcceptLoopAsync(config, lifetime.Token),
-                    CancellationToken.None);
-                _ = Task.Run(
-                    () => AdvertisingKeepaliveLoopAsync(lifetime.Token),
-                    CancellationToken.None);
+                    _keepaliveLoop = Task.Run(
+                        () => AdvertisingKeepaliveLoopAsync(lifetime.Token),
+                        CancellationToken.None);
+                }
                 RaiseStatus("正在接收（自动接收全部入站分享）");
                 StartupLog.Write("rx_started");
             }
             catch
             {
                 lifetime.Cancel();
-                CleanupResources();
-                lifetime.Dispose();
+                CleanupBleResources();
+                CleanupIdentityResources();
+                try { lifetime.Dispose(); } catch { }
                 _lifetime = null;
+                _activeConfig = null;
                 throw;
             }
         }
@@ -192,14 +199,15 @@ public sealed class ShareReceiveEngine : IAsyncDisposable, IDisposable
         await _lifecycle.WaitAsync().ConfigureAwait(false);
         try
         {
-            Task? loop;
+            Task? keepalive;
             CancellationTokenSource? lifetime;
             ActiveBatch? batch;
             lock (_sync)
             {
                 _running = false;
-                loop = _acceptLoop;
-                _acceptLoop = null;
+                _activeConfig = null;
+                keepalive = _keepaliveLoop;
+                _keepaliveLoop = null;
                 lifetime = _lifetime;
                 _lifetime = null;
                 batch = _activeBatch;
@@ -215,31 +223,38 @@ public sealed class ShareReceiveEngine : IAsyncDisposable, IDisposable
                 // Best effort.
             }
 
+            batch?.Cancel();
+
+            CleanupBleResources();
+
+            // Force-close any on-demand GO session. This never waits for the
+            // BLE gate, so an in-flight GATT write that is awaiting the GO
+            // cannot deadlock the service stop.
+            await StopGoSessionAsync(-1, "service_stop").ConfigureAwait(false);
+
+            if (keepalive is not null)
+            {
+                try
+                {
+                    await keepalive.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+                }
+                catch
+                {
+                    // The keepalive loop may already be unwinding.
+                }
+            }
+
+            CleanupIdentityResources();
+
             try
             {
-                _controlListener?.Stop();
+                lifetime?.Dispose();
             }
             catch
             {
                 // Best effort.
             }
 
-            batch?.Cancel();
-            CleanupResources();
-
-            if (loop is not null)
-            {
-                try
-                {
-                    await loop.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
-                }
-                catch
-                {
-                    // The accept loop may already be unwinding.
-                }
-            }
-
-            lifetime?.Dispose();
             RaiseStatus("已停止");
         }
         finally
@@ -256,6 +271,7 @@ public sealed class ShareReceiveEngine : IAsyncDisposable, IDisposable
 
         await StopAsync().ConfigureAwait(false);
         _disposed = true;
+        _goGate.Dispose();
         _bleGate.Dispose();
         _lifecycle.Dispose();
         GC.SuppressFinalize(this);
@@ -276,6 +292,11 @@ public sealed class ShareReceiveEngine : IAsyncDisposable, IDisposable
             return null;
 
         StartupLog.Write("rx_gatt_write");
+
+        byte[]? reply = null;
+        bool p2pQuery = false;
+        byte[]? p2pContext32 = null;
+
         try
         {
             await _bleGate.WaitAsync(ct).ConfigureAwait(false);
@@ -295,45 +316,85 @@ public sealed class ShareReceiveEngine : IAsyncDisposable, IDisposable
                 {
                     // A fresh first query must never inherit an old context.
                     _bleHandshake = NewHandshake();
+                    TouchGoActivity();
+                    BeginPreheatGo();
                 }
 
                 ReceiveHandshake handshake = _bleHandshake ??= NewHandshake();
 
                 if (frame.Header == 4 && (frame.Metadata.Type == 2 || frame.Metadata.Type == 0))
                 {
-                    byte[]? context32 = handshake.Context32;
-                    if (context32 is null)
+                    p2pQuery = true;
+                    p2pContext32 = handshake.Context32;
+                    if (p2pContext32 is null)
                         return null;
                     _ = handshake.DecodePayload(packet);
-                    WifiDirectGoCredentials? credentials = _goCredentials;
-                    TcpListener? listener = _controlListener;
-                    if (credentials is null || listener is null)
-                        return null;
-
-                    var port = ((IPEndPoint)listener.LocalEndpoint!).Port;
-                    RaiseStatus("已收到 P2P 查询，回发本机 GO 信息");
-                    StartupLog.Write("rx_go_offered");
-                    return P2pCodec.EncodeGoInfoRequest(
-                        credentials.Ssid,
-                        credentials.Passphrase,
-                        credentials.Mac6,
-                        credentials.Ipv4,
-                        credentials.Channel,
-                        port,
-                        context32,
-                        RandomNumberGenerator.GetBytes(16));
+                    // GO readiness is awaited after _bleGate is released so the
+                    // BLE gate is never nested with the GO gate/lifetime.
                 }
-
-                byte[] reply = handshake.Respond(
-                    packet, RandomNumberGenerator.GetBytes(8));
-                RaiseStatus("BLE 握手阶段: " + handshake.Phase);
-                StartupLog.Write("rx_ble_phase:" + handshake.Phase);
-                return reply;
+                else
+                {
+                    reply = handshake.Respond(packet, RandomNumberGenerator.GetBytes(8));
+                    RaiseStatus("BLE 握手阶段: " + handshake.Phase);
+                    StartupLog.Write("rx_ble_phase:" + handshake.Phase);
+                }
             }
             finally
             {
                 _bleGate.Release();
             }
+
+            if (p2pQuery)
+            {
+                bool goReady;
+                try
+                {
+                    goReady = await EnsureGoReadyAsync(ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    goReady = false;
+                }
+                catch
+                {
+                    goReady = false;
+                }
+
+                if (!goReady)
+                {
+                    StartupLog.Write("rx_go_start_failed");
+                    return null;
+                }
+
+                WifiDirectGoCredentials? credentials;
+                TcpListener? listener;
+                lock (_sync)
+                {
+                    credentials = _goCredentials;
+                    listener = _controlListener;
+                }
+
+                if (credentials is null || listener is null)
+                {
+                    StartupLog.Write("rx_go_start_failed");
+                    return null;
+                }
+
+                var port = ((IPEndPoint)listener.LocalEndpoint!).Port;
+                RaiseStatus("已收到 P2P 查询，回发本机 GO 信息");
+                StartupLog.Write("rx_go_offered");
+                reply = P2pCodec.EncodeGoInfoRequest(
+                    credentials.Ssid,
+                    credentials.Passphrase,
+                    credentials.Mac6,
+                    credentials.Ipv4,
+                    credentials.Channel,
+                    port,
+                    p2pContext32 ?? Array.Empty<byte>(),
+                    RandomNumberGenerator.GetBytes(16));
+            }
+
+            return reply;
         }
         catch (OperationCanceledException)
         {
@@ -380,16 +441,281 @@ public sealed class ShareReceiveEngine : IAsyncDisposable, IDisposable
         }
     }
 
+    // ---- on-demand Wi-Fi Direct GO session ------------------------------
+
+    private void TouchGoActivity()
+        => Interlocked.Exchange(ref _lastGoActivityTick, Environment.TickCount64);
+
+    /// <summary>
+    /// Fire-and-forget preheat: starts the single-flight GO session so the
+    /// subsequent P2P query does not have to wait for the 25 s GO start-up.
+    /// Never blocks or interrupts the BLE 4-step handshake.
+    /// </summary>
+    private void BeginPreheatGo()
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await EnsureGoReadyAsync(default).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                StartupLog.Write("rx_go_preheat_err:" + ex.GetType().Name);
+            }
+        }, CancellationToken.None);
+    }
+
+    /// <summary>
+    /// Ensures an on-demand GO session is ready. Single-flight through
+    /// <c>_goStartTask</c>; the GO gate is only held for bookkeeping, never across
+    /// the host start-up. Returns false on cancellation/failure.
+    /// </summary>
+    private async Task<bool> EnsureGoReadyAsync(CancellationToken ct)
+    {
+        lock (_sync)
+        {
+            if (_goCredentials is not null && _controlListener is not null)
+            {
+                TouchGoActivity();
+                return true;
+            }
+        }
+
+        if (_disposed || !_running || _lifetime is null)
+            return false;
+
+        Task<bool>? startTask;
+        lock (_sync)
+        {
+            if (_goCredentials is not null && _controlListener is not null)
+            {
+                TouchGoActivity();
+                return true;
+            }
+
+            startTask = _goStartTask;
+        }
+
+        if (startTask is not null)
+        {
+            try
+            {
+                return await startTask.WaitAsync(ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return false;
+            }
+        }
+
+        await _goGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            lock (_sync)
+            {
+                if (_goCredentials is not null && _controlListener is not null)
+                {
+                    TouchGoActivity();
+                    return true;
+                }
+
+                startTask = _goStartTask;
+            }
+
+            if (startTask is null)
+            {
+                int sessionGen = Interlocked.Increment(ref _goGeneration);
+                AppConfig? config = _activeConfig;
+                if (config is null)
+                    return false;
+
+                var lifetimeToken = _lifetime?.Token;
+                // The shared session token must never bind the single request's
+                // ct, otherwise one caller's cancellation kills the session for
+                // every other caller. Link only the engine lifetime.
+                CancellationTokenSource sessionCts = lifetimeToken.HasValue
+                    ? CancellationTokenSource.CreateLinkedTokenSource(lifetimeToken.Value)
+                    : new CancellationTokenSource();
+
+                bool stored = false;
+                try
+                {
+                    _goSessionCts = sessionCts;
+                    _goStartTask = StartGoSessionCoreAsync(sessionGen, config, sessionCts);
+                    stored = true;
+                    startTask = _goStartTask;
+                }
+                finally
+                {
+                    if (!stored)
+                    {
+                        try { sessionCts.Dispose(); } catch { }
+                    }
+                }
+            }
+        }
+        finally
+        {
+            // The gate only guards the bookkeeping above; release it immediately
+            // and never await the single-flight start while holding it.
+            _goGate.Release();
+        }
+
+        if (startTask is null)
+            return false;
+
+        CancellationToken lifetimeWaitToken = _lifetime?.Token ?? CancellationToken.None;
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, lifetimeWaitToken);
+        try
+        {
+            return await startTask.WaitAsync(linkedCts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Single-flight GO session body. Runs outside any gate; every failure
+    /// path disposes the just-created host/listener so no orphan GO leaks.
+    /// </summary>
+    private async Task<bool> StartGoSessionCoreAsync(
+        int sessionGen, AppConfig config, CancellationTokenSource sessionCts)
+    {
+        CancellationToken sessionToken = sessionCts.Token;
+        WifiDirectGoHost? host = null;
+        TcpListener? listener = null;
+        bool started = false;
+
+        try
+        {
+            if (sessionCts.IsCancellationRequested
+                || Volatile.Read(ref _goGeneration) != sessionGen
+                || !_running || _disposed)
+            {
+                return false;
+            }
+
+            host = new WifiDirectGoHost();
+            WifiDirectGoCredentials credentials;
+            try
+            {
+                credentials = await host.StartAsync(GoStartTimeout, sessionToken)
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return false;
+            }
+            catch (Exception ex)
+            {
+                StartupLog.Write("rx_go_start_err:" + ex.GetType().Name);
+                return false;
+            }
+
+            if (sessionCts.IsCancellationRequested
+                || Volatile.Read(ref _goGeneration) != sessionGen
+                || !_running || _disposed)
+            {
+                host.Dispose();
+                return false;
+            }
+
+            StartupLog.Write("go_backend:" + host.ActiveBackend);
+
+            listener = new TcpListener(IPAddress.Parse(credentials.Ipv4), 0);
+            try
+            {
+                listener.Start(4);
+            }
+            catch (Exception ex)
+            {
+                StartupLog.Write("rx_go_start_err:" + ex.GetType().Name);
+                host.Dispose();
+                return false;
+            }
+
+            lock (_sync)
+            {
+                if (sessionCts.IsCancellationRequested
+                    || Volatile.Read(ref _goGeneration) != sessionGen
+                    || !_running || _disposed)
+                {
+                    listener.Stop();
+                    host.Dispose();
+                    return false;
+                }
+
+                _goHost = host;
+                _goCredentials = credentials;
+                _controlListener = listener;
+                TouchGoActivity();
+                _acceptLoop = Task.Run(
+                    () => AcceptLoopAsync(listener, config, sessionGen, sessionToken),
+                    CancellationToken.None);
+                _goWatchdogTask = Task.Run(
+                    () => GoIdleWatchdogLoopAsync(sessionGen, sessionToken),
+                    CancellationToken.None);
+                started = true;
+            }
+
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+        catch (Exception ex)
+        {
+            StartupLog.Write("rx_go_start_err:" + ex.GetType().Name);
+            return false;
+        }
+        finally
+        {
+            if (!started)
+            {
+                if (listener is not null)
+                {
+                    try { listener.Stop(); } catch { }
+                }
+
+                if (host is not null)
+                {
+                    try { host.Dispose(); } catch { }
+                }
+
+                lock (_sync)
+                {
+                    if (Volatile.Read(ref _goGeneration) == sessionGen)
+                    {
+                        _goStartTask = null;
+                        if (ReferenceEquals(_goSessionCts, sessionCts))
+                            _goSessionCts = null;
+                    }
+                }
+            }
+            else
+            {
+                // Success: keep _goSessionCts so StopGoSessionAsync can cancel
+                // the running session; only drop the single-flight task.
+                lock (_sync)
+                {
+                    if (Volatile.Read(ref _goGeneration) == sessionGen)
+                        _goStartTask = null;
+                }
+            }
+        }
+    }
+
     // ---- inbound TCP control connections ---------------------------------
 
-    private async Task AcceptLoopAsync(AppConfig config, CancellationToken ct)
+    private async Task AcceptLoopAsync(
+        TcpListener listener, AppConfig config, int goGeneration, CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
         {
-            TcpListener? listener = _controlListener;
-            if (listener is null)
-                return;
-
             TcpClient client;
             try
             {
@@ -408,15 +734,17 @@ public sealed class ShareReceiveEngine : IAsyncDisposable, IDisposable
                 return;
             }
 
+            Interlocked.Increment(ref _activeControlConnections);
+            TouchGoActivity();
             _ = Task.Run(
-                () => HandleControlConnectionAsync(client, config, ct),
+                () => HandleControlConnectionAsync(client, config, goGeneration, ct),
                 CancellationToken.None);
             StartupLog.Write("rx_tcp_accepted");
         }
     }
 
     private async Task HandleControlConnectionAsync(
-        TcpClient client, AppConfig config, CancellationToken ct)
+        TcpClient client, AppConfig config, int goGeneration, CancellationToken ct)
     {
         using (client)
         {
@@ -435,6 +763,7 @@ public sealed class ShareReceiveEngine : IAsyncDisposable, IDisposable
                 {
                     byte[] raw = await channel.ReadAsync(ct).ConfigureAwait(false);
                     CcmpControlFrame frame = CcmpCodec.DecodeControlFrame(raw);
+                    TouchGoActivity();
 
                     if (frame.Header == 33)
                     {
@@ -443,6 +772,7 @@ public sealed class ShareReceiveEngine : IAsyncDisposable, IDisposable
                         // of treating it as an unsupported exchange.
                         StartupLog.Write("rx_ap_disconnect");
                         ScheduleAdvertisingRefresh();
+                        ScheduleGoShutdownAfterTransfer(goGeneration);
                         break;
                     }
 
@@ -489,6 +819,12 @@ public sealed class ShareReceiveEngine : IAsyncDisposable, IDisposable
             {
                 StartupLog.Write("rx_err:" + ex.GetType().Name + ":" + ex.Message);
                 RaiseStatus("控制连接结束: " + SafeCode(ex));
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _activeControlConnections);
+                TouchGoActivity();
+                ScheduleGoShutdownAfterTransfer(goGeneration);
             }
         }
     }
@@ -754,8 +1090,11 @@ public sealed class ShareReceiveEngine : IAsyncDisposable, IDisposable
     private void RunDataChannel(
         TcpClient client, ActiveBatch batch, AppConfig config, CancellationToken ct)
     {
-        WifiDirectGoCredentials credentials = _goCredentials
-            ?? throw new InvalidOperationException(
+        WifiDirectGoCredentials? credentials;
+        lock (_sync)
+            credentials = _goCredentials;
+        if (credentials is null)
+            throw new InvalidOperationException(
                 "The Wi-Fi Direct GO is not running.");
         using var udp = new Socket(
             AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
@@ -785,7 +1124,9 @@ public sealed class ShareReceiveEngine : IAsyncDisposable, IDisposable
     private void PublishBatch(DfileReceiveResult result)
     {
         StartupLog.Write("rx_dfile_done");
+        TouchGoActivity();
         ScheduleAdvertisingRefresh();
+        ScheduleGoShutdownAfterTransfer(Volatile.Read(ref _goGeneration));
         var paths = result.Files
             .Select(static file => file.FinalPath)
             .ToList();
@@ -842,8 +1183,11 @@ public sealed class ShareReceiveEngine : IAsyncDisposable, IDisposable
 
     private TcpListener CreateChannelListener()
     {
-        WifiDirectGoCredentials credentials = _goCredentials
-            ?? throw new InvalidOperationException(
+        WifiDirectGoCredentials? credentials;
+        lock (_sync)
+            credentials = _goCredentials;
+        if (credentials is null)
+            throw new InvalidOperationException(
                 "The Wi-Fi Direct GO is not running.");
         var listener = new TcpListener(IPAddress.Parse(credentials.Ipv4), 0);
         listener.Start(1);
@@ -854,7 +1198,8 @@ public sealed class ShareReceiveEngine : IAsyncDisposable, IDisposable
 
     // ---- teardown --------------------------------------------------------
 
-    private void CleanupResources()
+    /// <summary>Stops the GATT server and the passive advertiser only.</summary>
+    private void CleanupBleResources()
     {
         BleGattShareServer? gatt = _gattServer;
         _gattServer = null;
@@ -887,72 +1232,209 @@ public sealed class ShareReceiveEngine : IAsyncDisposable, IDisposable
 
             advertiser.Dispose();
         }
+    }
 
-        TcpListener? control = _controlListener;
-        _controlListener = null;
-        try
-        {
-            control?.Stop();
-        }
-        catch
-        {
-            // Best effort.
-        }
-
-        TcpListener[] listeners;
-        Socket[] sockets;
-        lock (_sync)
-        {
-            listeners = _channelListeners.ToArray();
-            _channelListeners.Clear();
-            sockets = _activeSockets.ToArray();
-            _activeSockets.Clear();
-        }
-
-        foreach (TcpListener listener in listeners)
-        {
-            try
-            {
-                listener.Stop();
-            }
-            catch
-            {
-                // Best effort.
-            }
-        }
-
-        foreach (Socket socket in sockets)
-        {
-            try
-            {
-                socket.Dispose();
-            }
-            catch
-            {
-                // Best effort.
-            }
-        }
-
-        WifiDirectGoHost? goHost = _goHost;
-        _goHost = null;
-        if (goHost is not null)
-        {
-            try
-            {
-                goHost.Dispose();
-            }
-            catch
-            {
-                // Best effort.
-            }
-        }
-
-        _goCredentials = null;
+    /// <summary>Clears the loaded identity/key material only.</summary>
+    private void CleanupIdentityResources()
+    {
         _identity = null;
         _auth3 = null;
         _summary6 = null;
         _bleHandshake = null;
         _lastAdvConfig = null;
+    }
+
+    // ---- on-demand GO teardown ------------------------------------------
+
+    private void ScheduleGoShutdownAfterTransfer(int generation)
+    {
+        CancellationToken? token = _lifetime?.Token;
+        if (!token.HasValue)
+            return;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(PostTransferGoGrace, token.Value).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            if (!_running || _disposed)
+                return;
+            if (Volatile.Read(ref _goGeneration) != generation)
+                return;
+            if (Volatile.Read(ref _activeControlConnections) != 0)
+                return;
+            if (GetActiveBatch() is not null)
+                return;
+            if ((Environment.TickCount64 - Interlocked.Read(ref _lastGoActivityTick))
+                < (long)PostTransferGoGrace.TotalMilliseconds)
+            {
+                return;
+            }
+
+            await StopGoSessionAsync(generation, "transfer_done").ConfigureAwait(false);
+        }, CancellationToken.None);
+    }
+
+    private async Task GoIdleWatchdogLoopAsync(int generation, CancellationToken sessionCt)
+    {
+        try
+        {
+            while (!sessionCt.IsCancellationRequested)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(2), sessionCt)
+                    .ConfigureAwait(false);
+
+                if (sessionCt.IsCancellationRequested)
+                    return;
+                if (Volatile.Read(ref _goGeneration) != generation)
+                    return;
+                if (!_running || _disposed)
+                    return;
+                if (Volatile.Read(ref _activeControlConnections) != 0)
+                    continue;
+                if (GetActiveBatch() is not null)
+                    continue;
+                if ((Environment.TickCount64 - Interlocked.Read(ref _lastGoActivityTick))
+                    < (long)GoIdleTimeout.TotalMilliseconds)
+                {
+                    continue;
+                }
+
+                await StopGoSessionAsync(generation, "idle_timeout").ConfigureAwait(false);
+                return;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Normal shutdown.
+        }
+    }
+
+    /// <summary>
+    /// Tears down the on-demand GO session. <paramref name="expectedGeneration"/>
+    /// <c>-1</c> forces shutdown (used by <see cref="StopAsync"/>); otherwise the
+    /// generation, connection and batch guards must still match. The GO gate is
+    /// only held for bookkeeping, never across the host teardown.
+    /// </summary>
+    private async Task StopGoSessionAsync(int expectedGeneration, string reason)
+    {
+        bool force = expectedGeneration < 0;
+
+        await _goGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            CancellationTokenSource? sessionCts;
+            Task<bool>? goStartTask;
+            Task? acceptLoop;
+            Task? watchdog;
+            TcpListener? listener;
+            WifiDirectGoHost? host;
+            TcpListener[] channelListeners;
+            Socket[] activeSockets;
+            bool hadSession;
+
+            lock (_sync)
+            {
+                if (!force)
+                {
+                    if (Volatile.Read(ref _goGeneration) != expectedGeneration ||
+                        Volatile.Read(ref _activeControlConnections) != 0 ||
+                        _activeBatch is not null ||
+                        !(_goHost is not null || _controlListener is not null || _goStartTask is not null))
+                    {
+                        return;
+                    }
+                }
+
+                hadSession = _goHost is not null
+                    || _controlListener is not null
+                    || _goStartTask is not null
+                    || _goSessionCts is not null;
+                if (!hadSession)
+                    return;
+
+                Interlocked.Increment(ref _goGeneration);
+
+                sessionCts = _goSessionCts;
+                _goSessionCts = null;
+                goStartTask = _goStartTask;
+                _goStartTask = null;
+                acceptLoop = _acceptLoop;
+                _acceptLoop = null;
+                watchdog = _goWatchdogTask;
+                _goWatchdogTask = null;
+                listener = _controlListener;
+                _controlListener = null;
+                _goCredentials = null;
+                host = _goHost;
+                _goHost = null;
+                channelListeners = _channelListeners.ToArray();
+                _channelListeners.Clear();
+                activeSockets = _activeSockets.ToArray();
+                _activeSockets.Clear();
+            }
+
+            // Lock-free best-effort teardown.
+            try { sessionCts?.Cancel(); } catch { }
+
+            try { listener?.Stop(); } catch { }
+            foreach (var cl in channelListeners)
+            {
+                try { cl.Stop(); } catch { }
+            }
+
+            foreach (var socket in activeSockets)
+            {
+                try { socket.Dispose(); } catch { }
+            }
+
+            if (host is not null)
+            {
+                try { host.Stop(); } catch { }
+                try { host.Dispose(); } catch { }
+            }
+
+            var waitTasks = new List<Task>();
+            if (acceptLoop is not null) waitTasks.Add(acceptLoop);
+            // When the idle watchdog itself drives the stop, it must not wait on
+            // its own completion (that would self-deadlock for the 3 s timeout).
+            if (watchdog is not null
+                && !string.Equals(reason, "idle_timeout", StringComparison.Ordinal))
+                waitTasks.Add(watchdog);
+            if (goStartTask is not null) waitTasks.Add(goStartTask);
+            if (waitTasks.Count > 0)
+            {
+                try
+                {
+                    await Task.WhenAll(waitTasks)
+                        .WaitAsync(TimeSpan.FromSeconds(3))
+                        .ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Best effort: the session is already torn down.
+                }
+            }
+
+            try { sessionCts?.Dispose(); } catch { }
+
+            if (hadSession)
+            {
+                StartupLog.Write("rx_go_stopped:" + reason);
+                if (_running && !_disposed)
+                    RaiseStatus("正在接收（自动接收全部入站分享）");
+            }
+        }
+        finally
+        {
+            _goGate.Release();
+        }
     }
 
     // ---- helpers ---------------------------------------------------------

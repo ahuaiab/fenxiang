@@ -271,16 +271,22 @@ public sealed class WifiDirectGoHost : IDisposable
                     $"The Wi-Fi Direct publisher aborted ({error}).");
             }
 
-            var credentials = ReadCredentials(current);
-            if (credentials is not null)
+            // Only read credentials once the publisher has actually entered the
+            // Started state; otherwise we could misread another process's
+            // pre-existing 192.168.137.1 adapter.
+            if (current.Status == WiFiDirectAdvertisementPublisherStatus.Started)
             {
-                lock (_sync)
+                var credentials = ReadCredentials(current);
+                if (credentials is not null)
                 {
-                    if (_publisher != current || _stopping || _lifetime != lifetime)
-                        throw new OperationCanceledException(lifetime.Token);
-                    _running = true;
-                    _activeBackend = "wifidirect_legacy";
-                    return credentials;
+                    lock (_sync)
+                    {
+                        if (_publisher != current || _stopping || _lifetime != lifetime)
+                            throw new OperationCanceledException(lifetime.Token);
+                        _running = true;
+                        _activeBackend = "wifidirect_legacy";
+                        return credentials;
+                    }
                 }
             }
 
@@ -343,6 +349,128 @@ public sealed class WifiDirectGoHost : IDisposable
     }
 
     /// <summary>
+    /// Selects the best candidate connection profile for a 5 GHz mobile
+    /// hotspot, in order: the internet connection profile first, then every
+    /// connection profile. WWAN/cellular profiles, external Wi-Fi profiles,
+    /// disconnected profiles and profiles that cannot host tethering are
+    /// skipped. Returns <c>null</c> when nothing usable exists (e.g. the PC is
+    /// only connected through a 4G modem), so the caller skips tethering
+    /// entirely and starts the autonomous GO.
+    /// </summary>
+    private static ConnectionProfile? TrySelectTetheringProfile()
+    {
+        List<ConnectionProfile> candidates;
+        try
+        {
+            candidates = new List<ConnectionProfile>();
+            var internet = NetworkInformation.GetInternetConnectionProfile();
+            if (internet is not null)
+                candidates.Add(internet);
+            foreach (var candidate in NetworkInformation.GetConnectionProfiles())
+            {
+                if (candidate is not null)
+                    candidates.Add(candidate);
+            }
+        }
+        catch
+        {
+            return null;
+        }
+
+        foreach (var profile in candidates)
+        {
+            if (WindowsNetworkProfileHelper.IsWwanProfile(profile))
+                continue;
+
+            try
+            {
+                if (profile.IsWlanConnectionProfile)
+                    continue;
+            }
+            catch
+            {
+                continue;
+            }
+
+            try
+            {
+                if (profile.GetNetworkConnectivityLevel() == NetworkConnectivityLevel.None)
+                    continue;
+            }
+            catch
+            {
+                continue;
+            }
+
+            try
+            {
+                if (NetworkOperatorTetheringManager.GetTetheringCapabilityFromConnectionProfile(profile)
+                    != TetheringCapability.Enabled)
+                {
+                    continue;
+                }
+            }
+            catch
+            {
+                continue;
+            }
+
+            return profile;
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Best-effort, bounded stop of a tethering manager. Polls
+    /// <see cref="NetworkOperatorTetheringManager.TetheringOperationalState"/>
+    /// for up to <c>StopWaitMilliseconds * 2</c> and only calls
+    /// <c>StopTetheringAsync</c> when the state is not already <c>Off</c> and
+    /// not <c>InTransition</c>. All WinRT calls are swallowed.
+    /// </summary>
+    private static void StopTetheringBestEffort(NetworkOperatorTetheringManager manager)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        var window = StopWaitMilliseconds * 2;
+
+        while (stopwatch.ElapsedMilliseconds < window)
+        {
+            TetheringOperationalState state;
+            try
+            {
+                state = manager.TetheringOperationalState;
+            }
+            catch
+            {
+                return;
+            }
+
+            if (state == TetheringOperationalState.Off)
+                return;
+
+            if (state == TetheringOperationalState.InTransition)
+            {
+                Thread.Sleep(150);
+                continue;
+            }
+
+            try
+            {
+                manager.StopTetheringAsync().AsTask().Wait(StopWaitMilliseconds);
+            }
+            catch
+            {
+                // Best effort; keep polling until the window elapses.
+            }
+
+            if (stopwatch.ElapsedMilliseconds >= window)
+                return;
+
+            Thread.Sleep(150);
+        }
+    }
+
+    /// <summary>
     /// Attempts to turn the PC into a 5 GHz mobile hotspot and returns its
     /// credentials once <c>192.168.137.1</c> appears. Returns <c>null</c> on
     /// any failure or budget expiry so the caller can fall back to Wi-Fi Direct.
@@ -367,19 +495,7 @@ public sealed class WifiDirectGoHost : IDisposable
 
         try
         {
-            ConnectionProfile? profile = NetworkInformation.GetInternetConnectionProfile();
-            if (profile is null)
-            {
-                foreach (ConnectionProfile candidate in NetworkInformation.GetConnectionProfiles())
-                {
-                    if (candidate is not null)
-                    {
-                        profile = candidate;
-                        break;
-                    }
-                }
-            }
-
+            ConnectionProfile? profile = TrySelectTetheringProfile();
             if (profile is null)
                 return null;
 
@@ -440,6 +556,7 @@ public sealed class WifiDirectGoHost : IDisposable
                             return null;
                         _running = true;
                         _activeBackend = "tethering_5ghz";
+                        _starting = false;
                         succeeded = true;
                         return credentials;
                     }
@@ -479,17 +596,7 @@ public sealed class WifiDirectGoHost : IDisposable
 
                 if (startRequested && manager is not null)
                 {
-                    try
-                    {
-                        manager.StopTetheringAsync()
-                            .AsTask()
-                            .Wait(StopWaitMilliseconds);
-                    }
-                    catch
-                    {
-                        // Best effort; the fallback publisher must still run.
-                    }
-
+                    StopTetheringBestEffort(manager);
                     TryRestoreTetheringConfiguration(
                         manager, originalSsid, originalPassphrase, originalBand);
                 }
@@ -548,16 +655,7 @@ public sealed class WifiDirectGoHost : IDisposable
 
         if (tetheringManager is not null)
         {
-            try
-            {
-                tetheringManager.StopTetheringAsync()
-                    .AsTask()
-                    .Wait(StopWaitMilliseconds);
-            }
-            catch
-            {
-                // Best effort; the user configuration is restored below.
-            }
+            StopTetheringBestEffort(tetheringManager);
 
             TryRestoreTetheringConfiguration(
                 tetheringManager, tetheringSsid, tetheringPassphrase, tetheringBand);
