@@ -36,7 +36,9 @@ public sealed record StarRiverReceiveResult(
     List<string> SavedFiles,
     long TotalBytes,
     string? ClipboardText,
-    long ElapsedMs = 0);
+    long ElapsedMs = 0,
+    long TransferMs = 0,
+    string Cipher = "");
 
 public sealed record StarRiverSendResult(
     List<string> SentFiles,
@@ -102,6 +104,7 @@ internal sealed class BufferedTcpChannel : IDisposable
         cts.CancelAfter(timeoutMs);
         try
         {
+            TuneSocket(client);
             await client.ConnectAsync(IPAddress.Parse(ip), port, cts.Token);
             return new BufferedTcpChannel(client, ip);
         }
@@ -743,6 +746,8 @@ public sealed class StarRiverEngine : IDisposable
         bool doneAcked = false;
         long totalReceived = 0;
         var swTotal = System.Diagnostics.Stopwatch.StartNew();
+        System.Diagnostics.Stopwatch? swTransfer = null;
+        long transferElapsedMs = 0;
         var lastProgressEmit = DateTime.MinValue;
         var lastActivity = DateTime.UtcNow;
 
@@ -898,6 +903,7 @@ public sealed class StarRiverEngine : IDisposable
                         }
                         else if (kind == 4 && headerSeen && activeTrans == trans)
                         {
+                            swTransfer ??= System.Diagnostics.Stopwatch.StartNew();
                             if (cipher == DFileCipher.Aes128Gcm && fileKey != null && fileKey.Length >= 16
                                 && (sessionAesGcm == null || cachedCipher != cipher))
                             {
@@ -985,6 +991,7 @@ public sealed class StarRiverEngine : IDisposable
                                 if ((doneCount - baseDone) >= Math.Max(1, expectedFiles.Count))
                                 {
                                     MaterializeEmptyFiles();
+                                    if (swTransfer != null) transferElapsedMs = Math.Max(1L, swTransfer.ElapsedMilliseconds);
                                     await FinishTransactionAsync(trans);
                                 }
                             }
@@ -1187,6 +1194,12 @@ public sealed class StarRiverEngine : IDisposable
                         if (parsed.hdr.F0 == ChannelBytes && parsed.hdr.F1 == 16 && parsed.hdr.F3 == 0 && root.GetProperty("CODE").GetInt32() == 3)
                         {
                             byteListener = new TcpListener(IPAddress.Parse(localIp), 0);
+                            try
+                            {
+                                byteListener.Server.ReceiveBufferSize = 4 * 1024 * 1024;
+                                byteListener.Server.SendBufferSize = 4 * 1024 * 1024;
+                            }
+                            catch { }
                             byteListener.Start(4);
                             int bport = ((IPEndPoint)byteListener.LocalEndpoint).Port;
                             string p2pReply = $"{{\"CODE\":3,\"P2P_IP\":\"{localIp}\",\"P2P_PORT\":{bport},\"PROTOCOL_TYPE\":4}}\0";
@@ -1204,6 +1217,12 @@ public sealed class StarRiverEngine : IDisposable
                             {
                                 fileKey = Convert.FromBase64String(root.GetProperty("SESSION_KEY").GetString()!);
                                 fileListener = new TcpListener(IPAddress.Parse(localIp), 0);
+                                try
+                                {
+                                    fileListener.Server.ReceiveBufferSize = 4 * 1024 * 1024;
+                                    fileListener.Server.SendBufferSize = 4 * 1024 * 1024;
+                                }
+                                catch { }
                                 fileListener.Start(4);
                                 filePort = ((IPEndPoint)fileListener.LocalEndpoint).Port;
                                 string rep = $"{{\"MY_CHANNEL_ID\":1,\"P2P_PORT\":{filePort},\"MY_IP\":\"{localIp}\",\"CODE\":1538,\"STREAM_TYPE\":255,\"PKG_NAME\":\"{PkgName}\",\"BUSINESS_TYPE\":3,\"API_VERSION\":0,\"TRANS_CAPABILITY\":0,\"UDP_CHANNEL_CAPABILITY\":0}}\0";
@@ -1241,7 +1260,7 @@ public sealed class StarRiverEngine : IDisposable
             fileChan?.GracefulClose(closeDrain);
             byteChan?.GracefulClose(20);
             control.GracefulClose(20);
-            return new StarRiverReceiveResult(saved, totalReceived, clipText, Math.Max(1L, swTotal.ElapsedMilliseconds));
+            return new StarRiverReceiveResult(saved, totalReceived, clipText, Math.Max(1L, swTotal.ElapsedMilliseconds), transferElapsedMs, cipher.ToString());
         }
         finally
         {

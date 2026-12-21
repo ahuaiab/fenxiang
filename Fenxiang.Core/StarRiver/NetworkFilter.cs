@@ -34,12 +34,31 @@ public static class NetworkFilter
         "meta tunnel", "flclash", "verge"
     ];
 
-    /// <summary>
-    /// Optional best-effort hook for the Windows layer to inject the set of
-    /// WWAN/cellular adapter GUIDs identified through WinRT. Kept as a plain
-    /// <see cref="Func{TResult}"/> so <c>Fenxiang.Core</c> stays pure <c>net8.0</c>.
-    /// </summary>
-    public static Func<IReadOnlySet<Guid>>? ExcludedAdapterIdsProvider { get; set; }
+    private static Func<IReadOnlySet<Guid>>? _excludedAdapterIdsProvider;
+    private const long SubnetCacheTtlMs = 5_000;
+    private static readonly object SubnetCacheLock = new();
+    private static List<PhysicalSubnet>? _cachedSubnets;
+    private static long _cachedSubnetsAtTick;
+
+    public static Func<IReadOnlySet<Guid>>? ExcludedAdapterIdsProvider
+    {
+        get => Volatile.Read(ref _excludedAdapterIdsProvider);
+        set
+        {
+            Volatile.Write(ref _excludedAdapterIdsProvider, value);
+            InvalidateCache();
+        }
+    }
+
+    /// <summary>Clears the cached physical subnet list so the next call re-enumerates NICs.</summary>
+    public static void InvalidateCache()
+    {
+        lock (SubnetCacheLock)
+        {
+            _cachedSubnets = null;
+            _cachedSubnetsAtTick = 0;
+        }
+    }
 
     /// <summary>
     /// Long ASCII / Chinese cellular keywords. These are specific enough that a
@@ -278,6 +297,17 @@ public static class NetworkFilter
     /// </summary>
     public static List<PhysicalSubnet> GetActivePhysicalSubnets(int maxSubnets = 16)
     {
+        lock (SubnetCacheLock)
+        {
+            if (_cachedSubnets is not null && (Environment.TickCount64 - _cachedSubnetsAtTick) < SubnetCacheTtlMs)
+            {
+                return _cachedSubnets.Count <= maxSubnets
+                    ? new List<PhysicalSubnet>(_cachedSubnets)
+                    : _cachedSubnets.GetRange(0, Math.Max(0, maxSubnets));
+            }
+        }
+
+        int internalMax = Math.Max(16, maxSubnets);
         var result = new List<PhysicalSubnet>();
         var seenNetworks = new HashSet<uint>();
 
@@ -322,10 +352,23 @@ public static class NetworkFilter
 
                 var bcast = ComputeBroadcast(ip, mask);
                 result.Add(new PhysicalSubnet(nic.Name, nic.Description, nic.NetworkInterfaceType, ip, mask, bcast));
-                if (result.Count >= maxSubnets) return result;
+                if (result.Count >= internalMax) break;
+            }
+            if (result.Count >= internalMax) break;
+        }
+
+        if (internalMax == 16 || result.Count < internalMax)
+        {
+            lock (SubnetCacheLock)
+            {
+                _cachedSubnets = result;
+                _cachedSubnetsAtTick = Environment.TickCount64;
             }
         }
-        return result;
+
+        return result.Count <= maxSubnets
+            ? new List<PhysicalSubnet>(result)
+            : result.GetRange(0, Math.Max(0, maxSubnets));
     }
 
     public static bool IsFromLocalSubnet(IPAddress remote, IReadOnlyList<PhysicalSubnet> subnets)

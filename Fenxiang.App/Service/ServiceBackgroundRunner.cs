@@ -136,6 +136,7 @@ public static class ServiceBackgroundRunner
         private void OnNetworkAddressChanged(object? sender, EventArgs e)
         {
             WindowsNetworkProfileHelper.InvalidateCache();
+            NetworkFilter.InvalidateCache();
             int generation = Interlocked.Increment(ref _networkChangeGeneration);
             _ = DebouncedReconcileAsync(generation);
         }
@@ -772,15 +773,18 @@ public static class ServiceBackgroundRunner
             StarRiverReceiveResult res)
         {
             var rxMs = Math.Max(1L, res.ElapsedMs);
+            var xferMs = res.TransferMs > 0 ? res.TransferMs : rxMs;
             var rxMb = res.TotalBytes / 1048576.0;
-            var rxMbps = rxMb / (rxMs / 1000.0);
+            var rxMbps = rxMb / (xferMs / 1000.0);
             WriteTrace(string.Format(
                 CultureInfo.InvariantCulture,
-                "lan_rx_done:files={0},mb={1:F2},ms={2},mbps={3:F1}",
+                "lan_rx_done:files={0},mb={1:F2},ms={2},xfer_ms={3},mbps={4:F1},cipher={5}",
                 res.SavedFiles.Count,
                 rxMb,
                 rxMs,
-                rxMbps));
+                xferMs,
+                rxMbps,
+                string.IsNullOrEmpty(res.Cipher) ? "unknown" : res.Cipher));
             var saveDir = ResolveReceiveDirectory(ConfigSnapshot());
             lock (_stateLock)
             {
