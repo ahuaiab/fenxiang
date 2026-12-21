@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.ComponentModel;
 using System.Drawing;
 using System.IO;
 using System.Linq;
@@ -12,6 +13,7 @@ using Fenxiang.Core.Config;
 using Fenxiang.Core.Identity;
 using Fenxiang.Core.Ipc;
 using Fenxiang.Core.Startup;
+using Fenxiang.Core.Update;
 
 namespace Fenxiang.App.UI;
 
@@ -32,13 +34,22 @@ internal sealed class StatusSettingsForm : Form
     private readonly Label _hint;
     private readonly TextBox _pathInput;
     private readonly Button _serviceButton;
+    private readonly Button _checkUpdateButton;
     private readonly CheckBox _singleBroadcastBox;
+
+    private readonly CancellationTokenSource _formCts = new();
+    private readonly bool _serviceMode;
+    private readonly bool _hasStartupHint;
+    private bool _updating;
 
     private long? _lastReceivedSequence;
     private long? _lastSendEventSequence;
 
-    public StatusSettingsForm(IReadOnlyList<string>? shellSendPaths = null, bool serviceMode = false)
+    public StatusSettingsForm(IReadOnlyList<string>? shellSendPaths = null, bool serviceMode = false, string? startupHint = null)
     {
+        _serviceMode = serviceMode;
+        _hasStartupHint = !string.IsNullOrWhiteSpace(startupHint);
+
         _dataDir = serviceMode ? SharedDataPaths.DefaultProgramDataDir() : AppConfigStore.DefaultAppDataDir();
         _store = new AppConfigStore(_dataDir);
         _config = _store.Load();
@@ -70,6 +81,9 @@ internal sealed class StatusSettingsForm : Form
             ForeColor = MutedColor,
             Text = "就绪。",
         };
+        if (_hasStartupHint)
+            ShowHint(startupHint!);
+
         _pathInput = new TextBox
         {
             Left = 16,
@@ -90,9 +104,17 @@ internal sealed class StatusSettingsForm : Form
         {
             Left = 16,
             Top = 232,
-            Width = 396,
+            Width = 272,
             Height = 34,
             Text = "安装并启动 Windows 后台服务",
+        };
+        _checkUpdateButton = new Button
+        {
+            Left = 296,
+            Top = 232,
+            Width = 116,
+            Height = 34,
+            Text = "检查更新",
         };
         var clearLogButton = new Button
         {
@@ -133,6 +155,7 @@ internal sealed class StatusSettingsForm : Form
             openButton,
             sendButton,
             _serviceButton,
+            _checkUpdateButton,
             clearLogButton,
             _singleBroadcastBox,
             _hint,
@@ -153,6 +176,7 @@ internal sealed class StatusSettingsForm : Form
         sendButton.Click += (_, _) => PickAndSendFiles();
         _serviceButton.Click += (_, _) => ToggleService();
         clearLogButton.Click += async (_, _) => await ClearLogAsync();
+        _checkUpdateButton.Click += async (_, _) => await CheckForUpdatesAsync(interactive: true);
         _singleBroadcastBox.CheckedChanged += async (_, _) =>
         {
             _config.SingleBroadcastPreferLan = _singleBroadcastBox.Checked;
@@ -176,12 +200,22 @@ internal sealed class StatusSettingsForm : Form
             {
                 await EnqueueSendAsync(shellSendPaths);
             }
+            if (_serviceMode && !_hasStartupHint)
+            {
+                CheckServicePathMismatch();
+                if (IsDisposed)
+                    return;
+            }
+
+            _ = CheckForUpdatesAsync(interactive: false);
         };
 
         FormClosed += (_, _) =>
         {
             _pollTimer.Stop();
             _pollTimer.Dispose();
+            _formCts.Cancel();
+            _formCts.Dispose();
         };
 
         TryRun(() => ContextMenuManager.CreateWindows().Apply(true, ExecutablePath));
@@ -740,6 +774,296 @@ internal sealed class StatusSettingsForm : Form
         catch
         {
             // best-effort side effects only
+        }
+    }
+
+    private enum UpdateDialogChoice
+    {
+        Install,
+        Skip,
+        Later,
+    }
+
+    private static PublishVariant GetPublishVariant()
+    {
+        foreach (var attribute in typeof(StatusSettingsForm).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>())
+        {
+            if (string.Equals(attribute.Key, "PublishVariant", StringComparison.Ordinal))
+            {
+                return string.Equals(attribute.Value, "standalone", StringComparison.OrdinalIgnoreCase)
+                    ? PublishVariant.Standalone
+                    : PublishVariant.Fdd;
+            }
+        }
+
+        return PublishVariant.Fdd;
+    }
+
+    private static Version GetCurrentVersion()
+    {
+        return ReleaseUpdateClient.TryParseSemVer(GetDisplayVersion(), out var version)
+            ? version
+            : new Version(0, 0, 0);
+    }
+
+    private void CheckServicePathMismatch()
+    {
+        string? servicePath = ServiceInstaller.QueryBinaryPath();
+        if (servicePath is null)
+            return;
+
+        if (string.Equals(Path.GetFullPath(servicePath), Path.GetFullPath(ExecutablePath), StringComparison.OrdinalIgnoreCase))
+            return;
+
+        var result = MessageBox.Show(
+            this,
+            "检测到后台服务当前运行路径与本程序不同：\n当前服务：" + servicePath + "\n本程序：" + ExecutablePath + "（" + GetDisplayVersion() + "）\n\n是否将后台服务切换到本程序并重启服务？",
+            "Fenxiang 后台服务路径不一致",
+            MessageBoxButtons.YesNo,
+            MessageBoxIcon.Question);
+
+        if (result != DialogResult.Yes)
+            return;
+
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = ExecutablePath,
+                Arguments = "--migrate-service --reopen-ui",
+                UseShellExecute = true,
+                Verb = "runas",
+            });
+            Close();
+        }
+        catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
+        {
+            // The user cancelled the UAC prompt.
+        }
+        catch (Exception ex)
+        {
+            ShowHint("服务迁移请求失败：" + ex.Message);
+        }
+    }
+
+    private async Task CheckForUpdatesAsync(bool interactive)
+    {
+        if (_updating || IsDisposed)
+            return;
+
+        _updating = true;
+        if (interactive)
+        {
+            _checkUpdateButton.Enabled = false;
+            ShowHint("正在检查更新…");
+        }
+
+        try
+        {
+            var result = await ReleaseUpdateClient.CheckLatestAsync(
+                GetCurrentVersion(), GetPublishVariant(), ct: _formCts.Token).ConfigureAwait(true);
+
+            if (IsDisposed)
+                return;
+
+            if (!string.IsNullOrWhiteSpace(result.ErrorMessage))
+            {
+                if (interactive)
+                    ShowHint(result.ErrorMessage);
+                return;
+            }
+
+            if (!result.HasUpdate || result.Latest is null)
+            {
+                if (interactive)
+                    ShowHint($"当前已是最新版本（{GetDisplayVersion()}）。");
+                return;
+            }
+
+            var latest = result.Latest;
+            _checkUpdateButton.Text = $"更新 v{latest.Version}";
+
+            if (!interactive &&
+                string.Equals(_config.SkippedUpdateVersion, latest.Version.ToString(), StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            var choice = PromptUpdateChoice(latest);
+            switch (choice)
+            {
+                case UpdateDialogChoice.Skip:
+                    _config.SkippedUpdateVersion = latest.Version.ToString();
+                    _store.Save(_config);
+                    ShowHint($"已跳过 v{latest.Version}。");
+                    break;
+
+                case UpdateDialogChoice.Install:
+                    await DownloadAndInstallUpdateAsync(latest).ConfigureAwait(true);
+                    break;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Quietly ignore.
+        }
+        catch (Exception ex)
+        {
+            if (interactive)
+                ShowHint("检查更新失败：" + ex.Message);
+        }
+        finally
+        {
+            _updating = false;
+            if (!IsDisposed)
+                _checkUpdateButton.Enabled = true;
+        }
+    }
+
+    private UpdateDialogChoice PromptUpdateChoice(ReleaseUpdateInfo latest)
+    {
+        using var dialog = new Form
+        {
+            Text = "发现新版本",
+            ClientSize = new Size(480, 320),
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            MaximizeBox = false,
+            MinimizeBox = false,
+            StartPosition = FormStartPosition.CenterParent,
+            ShowInTaskbar = false,
+            Font = Font,
+        };
+
+        var titleLabel = new Label
+        {
+            Text = $"发现新版本：v{latest.Version}（当前 {GetDisplayVersion()}）",
+            Left = 16,
+            Top = 16,
+            Width = 448,
+            Height = 20,
+        };
+        var subtitleLabel = new Label
+        {
+            Text = "安装包：" + (GetPublishVariant() == PublishVariant.Standalone ? "自包含版" : "轻量 FDD 版")
+                + "  ·  " + latest.AssetName
+                + (latest.AssetSizeBytes > 0 ? "  ·  " + (latest.AssetSizeBytes / (1024.0 * 1024.0)).ToString("F2") + " MB" : string.Empty),
+            Left = 16,
+            Top = 40,
+            Width = 448,
+            Height = 20,
+        };
+        var notesBox = new TextBox
+        {
+            Left = 16,
+            Top = 66,
+            Width = 448,
+            Height = 150,
+            ReadOnly = true,
+            Multiline = true,
+            ScrollBars = ScrollBars.Vertical,
+            Text = string.IsNullOrWhiteSpace(latest.ReleaseNotes)
+                ? "（无更新说明）"
+                : latest.ReleaseNotes.Replace("\r\n", "\n").Replace("\n", "\r\n"),
+        };
+        var installButton = new Button
+        {
+            Text = "立即下载并安装",
+            DialogResult = DialogResult.OK,
+            Left = 16,
+            Top = 228,
+            Width = 130,
+            Height = 34,
+        };
+        var skipButton = new Button
+        {
+            Text = "跳过此版本",
+            DialogResult = DialogResult.Ignore,
+            Left = 156,
+            Top = 228,
+            Width = 110,
+            Height = 34,
+        };
+        var laterButton = new Button
+        {
+            Text = "稍后",
+            DialogResult = DialogResult.Cancel,
+            Left = 276,
+            Top = 228,
+            Width = 100,
+            Height = 34,
+        };
+
+        dialog.Controls.AddRange(new Control[] { titleLabel, subtitleLabel, notesBox, installButton, skipButton, laterButton });
+        dialog.AcceptButton = installButton;
+        dialog.CancelButton = laterButton;
+
+        var dialogResult = dialog.ShowDialog(this);
+        return dialogResult switch
+        {
+            DialogResult.OK => UpdateDialogChoice.Install,
+            DialogResult.Ignore => UpdateDialogChoice.Skip,
+            _ => UpdateDialogChoice.Later,
+        };
+    }
+
+    private async Task DownloadAndInstallUpdateAsync(ReleaseUpdateInfo latest)
+    {
+        if (!IsDisposed)
+            _checkUpdateButton.Enabled = false;
+
+        var progress = new Progress<UpdateDownloadProgress>(p =>
+        {
+            if (IsDisposed)
+                return;
+
+            if (p.TotalBytes > 0)
+            {
+                var percent = (int)(p.BytesReceived * 100 / p.TotalBytes);
+                var receivedMb = (p.BytesReceived / (1024.0 * 1024.0)).ToString("F2");
+                var totalMb = (p.TotalBytes / (1024.0 * 1024.0)).ToString("F2");
+                ShowHint($"正在下载更新… {percent}%（{receivedMb} / {totalMb} MB）");
+            }
+            else
+            {
+                var receivedMb = (p.BytesReceived / (1024.0 * 1024.0)).ToString("F2");
+                ShowHint($"正在下载更新… {receivedMb} MB");
+            }
+        });
+
+        try
+        {
+            var tempDir = Path.Combine(Path.GetTempPath(), "FenxiangUpdate");
+            string downloadedPath = await ReleaseUpdateClient.DownloadAndVerifyAsync(
+                latest, tempDir, progress, ct: _formCts.Token).ConfigureAwait(true);
+
+            string? servicePath = ServiceInstaller.QueryBinaryPath();
+            string targetPath = !string.IsNullOrWhiteSpace(servicePath)
+                && !string.IsNullOrWhiteSpace(Path.GetDirectoryName(servicePath))
+                ? servicePath
+                : ExecutablePath;
+
+            ShowHint("校验通过，正在请求管理员权限并安装更新…");
+
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = downloadedPath,
+                Arguments = $"--apply-update --target \"{targetPath}\" --wait-pid {Environment.ProcessId} --reopen-ui",
+                UseShellExecute = true,
+                Verb = "runas",
+            });
+            Close();
+        }
+        catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
+        {
+            ShowHint("已取消更新授权。");
+        }
+        catch (OperationCanceledException)
+        {
+            // Quietly ignore.
+        }
+        catch (Exception ex)
+        {
+            ShowHint("下载或安装更新失败：" + ex.Message);
         }
     }
 }

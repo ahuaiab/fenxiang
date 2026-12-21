@@ -26,6 +26,11 @@
     <ProjectReference Include="..\Fenxiang.Radio\Fenxiang.Radio.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <AssemblyMetadata Include="PublishVariant" Condition="'$(SelfContained)' == 'true'" Value="standalone" />
+    <AssemblyMetadata Include="PublishVariant" Condition="'$(SelfContained)' != 'true'" Value="fdd" />
+  </ItemGroup>
+
   <!-- Zero external NuGet dependencies: Core + Radio + the Windows 10.0.19041
        targeting pack only. Do not add PackageReference. -->
 

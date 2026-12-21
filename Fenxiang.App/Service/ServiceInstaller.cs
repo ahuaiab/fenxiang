@@ -55,6 +55,8 @@ public static class ServiceInstaller
     private const uint ServiceStart = 0x0010;
     private const uint ServiceStop = 0x0020;
 
+    private const uint ServiceQueryConfig = 0x0001;
+
     private const uint ServiceWin32OwnProcess = 0x00000010;
     private const uint ServiceAutoStart = 0x00000002;
     private const uint ServiceErrorNormal = 0x00000001;
@@ -86,7 +88,7 @@ public static class ServiceInstaller
     /// </summary>
     /// <exception cref="FileNotFoundException">The exe path does not exist.</exception>
     /// <exception cref="Win32Exception">The SCM rejected the operation (for example, not elevated).</exception>
-    public static void InstallAndStart(string exePath)
+    public static void InstallAndStart(string exePath, bool restartIfRunning = false)
     {
         if (!OperatingSystem.IsWindows())
             throw new PlatformNotSupportedException("Windows services are only available on Windows.");
@@ -99,7 +101,7 @@ public static class ServiceInstaller
         var existing = OpenServiceW(
             scm.Value,
             ServiceName,
-            ServiceChangeConfig | ServiceStart | ServiceQueryStatus);
+            ServiceChangeConfig | ServiceStart | ServiceStop | ServiceQueryStatus | ServiceQueryConfig);
 
         ServiceHandle service;
         if (existing == IntPtr.Zero)
@@ -139,6 +141,15 @@ public static class ServiceInstaller
         else
         {
             service = new ServiceHandle(existing);
+
+            string? existingPath = QueryBinaryPath(service.Value);
+            bool pathChanged = !string.IsNullOrWhiteSpace(existingPath)
+                && !string.Equals(existingPath, executablePath, StringComparison.OrdinalIgnoreCase);
+
+            if (restartIfRunning || pathChanged)
+            {
+                StopAndWait(service.Value, StopTimeout);
+            }
 
             if (!ChangeServiceConfigW(
                     service.Value,
@@ -310,6 +321,129 @@ public static class ServiceInstaller
         };
     }
 
+    /// <summary>
+    /// Reads the configured binary path of <c>FenxiangService</c> and returns
+    /// its executable portion. Returns <c>null</c> on non-Windows, when the
+    /// service is not installed, or when the SCM query fails.
+    /// </summary>
+    public static string? QueryBinaryPath()
+    {
+        if (!OperatingSystem.IsWindows())
+            return null;
+
+        try
+        {
+            using var scm = OpenScm(ScManagerConnect);
+
+            var raw = OpenServiceW(scm.Value, ServiceName, ServiceQueryConfig);
+            if (raw == IntPtr.Zero)
+            {
+                var openError = Marshal.GetLastWin32Error();
+                if (openError == ErrorServiceDoesNotExist)
+                    return null;
+
+                throw new Win32Exception(
+                    openError,
+                    "Unable to query service '" + ServiceName + "'.");
+            }
+
+            using var service = new ServiceHandle(raw);
+            return QueryBinaryPath(service.Value);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static string? QueryBinaryPath(IntPtr service)
+    {
+        uint needed = 0;
+        _ = QueryServiceConfigW(service, IntPtr.Zero, 0, out needed);
+
+        var buffer = Marshal.AllocHGlobal((int)needed);
+        try
+        {
+            if (!QueryServiceConfigW(service, buffer, needed, out _))
+            {
+                throw new Win32Exception(
+                    Marshal.GetLastWin32Error(),
+                    "QueryServiceConfigW failed for service '" + ServiceName + "'.");
+            }
+
+            var cfg = Marshal.PtrToStructure<QueryServiceConfigStruct>(buffer);
+            return ParseExecutablePathFromBinaryPath(Marshal.PtrToStringUni(cfg.BinaryPathName));
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
+    }
+
+    /// <summary>
+    /// Sends <c>SERVICE_CONTROL_STOP</c> to <c>FenxiangService</c> when it is
+    /// running; a missing service is treated as already stopped.
+    /// </summary>
+    public static void StopIfRunning()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        using var scm = OpenScm(ScManagerConnect);
+
+        var raw = OpenServiceW(scm.Value, ServiceName, ServiceStop | ServiceQueryStatus);
+        if (raw == IntPtr.Zero)
+        {
+            var openError = Marshal.GetLastWin32Error();
+            if (openError == ErrorServiceDoesNotExist)
+                return;
+
+            throw new Win32Exception(
+                openError,
+                "Unable to open service '" + ServiceName + "' to stop.");
+        }
+
+        using var service = new ServiceHandle(raw);
+        StopAndWait(service.Value, StopTimeout);
+    }
+
+    /// <summary>
+    /// Extracts the executable path from a service binary path string. A quoted
+    /// path returns the content of the first pair of double quotes; an unquoted
+    /// path returns the first whitespace-delimited token. Empty, blank or
+    /// <c>""</c> inputs return <c>null</c>.
+    /// </summary>
+    internal static string? ParseExecutablePathFromBinaryPath(string? binaryPathName)
+    {
+        if (string.IsNullOrWhiteSpace(binaryPathName))
+            return null;
+
+        var trimmed = binaryPathName.TrimStart();
+        string candidate;
+        if (trimmed.StartsWith("\""))
+        {
+            var end = trimmed.IndexOf('\"', 1);
+            candidate = end < 0 ? trimmed.Substring(1) : trimmed.Substring(1, end - 1);
+        }
+        else
+        {
+            var space = trimmed.IndexOfAny(new[] { ' ', '\t' });
+            candidate = space < 0 ? trimmed : trimmed.Substring(0, space);
+        }
+
+        if (string.IsNullOrEmpty(candidate) || candidate == "\"\"")
+            return null;
+
+        try
+        {
+            return Path.GetFullPath(candidate);
+        }
+        catch
+        {
+            return candidate;
+        }
+    }
+
     private static void StopAndWait(IntPtr service, TimeSpan timeout)
     {
         var status = QueryStatus(service);
@@ -457,6 +591,20 @@ public static class ServiceInstaller
         public uint ServiceFlags;
     }
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct QueryServiceConfigStruct
+    {
+        public uint ServiceType;
+        public uint StartType;
+        public uint ErrorControl;
+        public IntPtr BinaryPathName;
+        public IntPtr LoadOrderGroup;
+        public uint TagId;
+        public IntPtr Dependencies;
+        public IntPtr ServiceStartName;
+        public IntPtr DisplayName;
+    }
+
     [DllImport(
         "advapi32.dll",
         EntryPoint = "OpenSCManagerW",
@@ -560,6 +708,19 @@ public static class ServiceInstaller
     private static extern bool QueryServiceStatusEx(
         IntPtr service,
         uint infoLevel,
+        IntPtr buffer,
+        uint bufferSize,
+        out uint bytesNeeded);
+
+    [DllImport(
+        "advapi32.dll",
+        EntryPoint = "QueryServiceConfigW",
+        CharSet = CharSet.Unicode,
+        ExactSpelling = true,
+        SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool QueryServiceConfigW(
+        IntPtr service,
         IntPtr buffer,
         uint bufferSize,
         out uint bytesNeeded);

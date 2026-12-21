@@ -62,6 +62,12 @@ public sealed class AppConfig
     /// </summary>
     public bool ShellContextMenu { get; set; } = true;
 
+    /// <summary>
+    /// Optional normalized version string (e.g. "0.3.3") that the user chose to
+    /// skip during automatic update checks. Manual checks still surface it.
+    /// </summary>
+    public string? SkippedUpdateVersion { get; set; }
+
     /// <summary>Default save directory rooted at the current user's profile.</summary>
     public static string DefaultSaveDirectory()
         => Path.Combine(

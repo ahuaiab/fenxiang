@@ -13,6 +13,7 @@ using Fenxiang.Core.Auth;
 using Fenxiang.Core.Config;
 using Fenxiang.Core.Ipc;
 using Fenxiang.Core.Lan;
+using Fenxiang.Core.Startup;
 using Fenxiang.Radio;
 
 namespace Fenxiang.App;
@@ -65,6 +66,18 @@ internal static class Program
 
         if (HasSwitch(args, "--uninstall-service"))
             return RunUninstallService(args);
+
+        if (HasSwitch(args, "--apply-update"))
+            return RunApplyUpdate(args);
+
+        if (HasSwitch(args, "--migrate-service"))
+            return RunMigrateService(args);
+
+        if (HasSwitch(args, "--updated"))
+        {
+            var updatedHint = "已成功更新至 " + GetDisplayVersion() + "。";
+            return RunTray(shellSendPaths: null, serviceMode: IsBackgroundServiceAvailable(), startupHint: updatedHint);
+        }
 
         if (HasSwitch(args, "--notify"))
             return RunNotify(args);
@@ -248,6 +261,307 @@ internal static class Program
         {
             WriteServiceLog("service_uninstall_failed:" + ex.GetType().Name);
             return 1;
+        }
+    }
+
+    private static int RunApplyUpdate(string[] args)
+    {
+        string? target = null;
+        var waitPid = 0;
+        var reopenUi = false;
+
+        for (var i = 1; i < args.Length; i++)
+        {
+            var arg = args[i];
+            switch (arg)
+            {
+                case "--target":
+                    if (i + 1 >= args.Length)
+                    {
+                        Console.Error.WriteLine("missing value for --target");
+                        return 2;
+                    }
+
+                    target = args[++i];
+                    break;
+
+                case "--wait-pid":
+                    if (i + 1 >= args.Length ||
+                        !int.TryParse(
+                            args[i + 1],
+                            NumberStyles.Integer,
+                            CultureInfo.InvariantCulture,
+                            out waitPid))
+                    {
+                        Console.Error.WriteLine("invalid --wait-pid");
+                        return 2;
+                    }
+
+                    i++;
+                    break;
+
+                case "--reopen-ui":
+                    reopenUi = true;
+                    break;
+
+                default:
+                    if (arg.StartsWith("--", StringComparison.Ordinal))
+                    {
+                        Console.Error.WriteLine("unknown option: " + arg);
+                        return 2;
+                    }
+
+                    break;
+            }
+        }
+
+        if (!IsAdministrator())
+            return RelaunchElevated(args);
+
+        try
+        {
+            if (string.IsNullOrWhiteSpace(target))
+            {
+                Console.Error.WriteLine("usage: --apply-update --target <path> [--wait-pid <pid>] [--reopen-ui]");
+                return 1;
+            }
+
+            target = Path.GetFullPath(target);
+            if (string.Equals(target, Path.GetFullPath(ExecutablePath), StringComparison.OrdinalIgnoreCase))
+            {
+                MessageBox.Show(
+                    "更新目标不能是当前正在运行的程序。",
+                    "Fenxiang 更新",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+                return 1;
+            }
+
+            if (waitPid > 0)
+            {
+                try
+                {
+                    using var oldProc = Process.GetProcessById(waitPid);
+                    oldProc.WaitForExit(5000);
+                }
+                catch (ArgumentException)
+                {
+                    // The old UI process has already exited.
+                }
+                catch (InvalidOperationException)
+                {
+                    // The old UI process has already exited.
+                }
+            }
+
+            bool wasInstalled = false;
+            try
+            {
+                wasInstalled = ServiceInstaller.QueryState() != ServiceState.NotInstalled;
+            }
+            catch
+            {
+                // A restricted SCM query means we cannot tell; assume not installed.
+            }
+
+            if (wasInstalled)
+            {
+                ServiceInstaller.StopIfRunning();
+                Thread.Sleep(500);
+            }
+
+            var targetDir = Path.GetDirectoryName(target);
+            if (!string.IsNullOrEmpty(targetDir))
+                Directory.CreateDirectory(targetDir);
+
+            var stagedPath = target + ".new.tmp";
+            var backupPath = target + ".bak";
+
+            var attempt = 0;
+            while (true)
+            {
+                attempt++;
+                try
+                {
+                    File.Copy(ExecutablePath, stagedPath, overwrite: true);
+
+                    if (File.Exists(target))
+                    {
+                        if (File.Exists(backupPath))
+                            File.Delete(backupPath);
+                        File.Move(target, backupPath, overwrite: true);
+                    }
+
+                    File.Move(stagedPath, target, overwrite: true);
+                    break;
+                }
+                catch
+                {
+                    try
+                    {
+                        if (File.Exists(backupPath))
+                            File.Move(backupPath, target, overwrite: true);
+                    }
+                    catch
+                    {
+                        // Rollback is best effort.
+                    }
+
+                    try
+                    {
+                        if (File.Exists(stagedPath))
+                            File.Delete(stagedPath);
+                    }
+                    catch
+                    {
+                    }
+
+                    if (attempt >= 15)
+                        throw;
+
+                    Thread.Sleep(300);
+                }
+            }
+
+            try
+            {
+                if (File.Exists(backupPath))
+                    File.Delete(backupPath);
+            }
+            catch
+            {
+            }
+
+            if (wasInstalled)
+                ServiceInstaller.InstallAndStart(target, restartIfRunning: true);
+
+            try
+            {
+                ContextMenuManager.CreateWindows().Apply(true, target);
+            }
+            catch
+            {
+            }
+
+            WriteServiceLog("update_applied_ok");
+
+            if (reopenUi)
+            {
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = target,
+                    Arguments = "--updated",
+                    UseShellExecute = true,
+                });
+            }
+
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            WriteServiceLog("update_apply_failed:" + ex.GetType().Name);
+            MessageBox.Show(
+                "更新安装失败：" + ex.Message,
+                "Fenxiang 更新",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Error);
+            return 1;
+        }
+    }
+
+    private static int RunMigrateService(string[] args)
+    {
+        var reopenUi = false;
+        for (var i = 1; i < args.Length; i++)
+        {
+            if (string.Equals(args[i], "--reopen-ui", StringComparison.Ordinal))
+                reopenUi = true;
+        }
+
+        if (!IsAdministrator())
+            return RelaunchElevated(args);
+
+        try
+        {
+            ServiceInstaller.InstallAndStart(ExecutablePath, restartIfRunning: true);
+
+            try
+            {
+                ContextMenuManager.CreateWindows().Apply(true, ExecutablePath);
+            }
+            catch
+            {
+            }
+
+            WriteServiceLog("service_migrate_ok");
+
+            if (reopenUi)
+            {
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = ExecutablePath,
+                    Arguments = "--updated",
+                    UseShellExecute = true,
+                });
+            }
+
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            WriteServiceLog("service_migrate_failed:" + ex.GetType().Name);
+            MessageBox.Show(
+                "服务迁移失败：" + ex.Message,
+                "Fenxiang",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Error);
+            return 1;
+        }
+    }
+
+    private static string GetDisplayVersion()
+    {
+        var info = typeof(Program).Assembly
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        if (!string.IsNullOrWhiteSpace(info))
+        {
+            var plus = info.IndexOf('+');
+            return "v" + (plus >= 0 ? info[..plus] : info).TrimStart('v', 'V');
+        }
+
+        var version = typeof(Program).Assembly.GetName().Version;
+        return version is not null
+            ? $"v{version.Major}.{version.Minor}.{version.Build}"
+            : "v0.0.0";
+    }
+
+    private static void TryCleanupUpdateTempDirectory()
+    {
+        try
+        {
+            var tempDir = Path.Combine(Path.GetTempPath(), "FenxiangUpdate");
+            if (!Directory.Exists(tempDir))
+                return;
+
+            var currentExe = Path.GetFullPath(ExecutablePath);
+            foreach (var file in Directory.EnumerateFiles(tempDir))
+            {
+                try
+                {
+                    if (string.Equals(Path.GetFullPath(file), currentExe, StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    File.Delete(file);
+                }
+                catch
+                {
+                    // A locked or missing file must not abort the tray startup.
+                }
+            }
+        }
+        catch
+        {
+            // Best effort only.
         }
     }
 
@@ -972,8 +1286,10 @@ internal static class Program
     }
 
     private static int RunTray(
-        IReadOnlyList<string>? shellSendPaths, bool serviceMode = false)
+        IReadOnlyList<string>? shellSendPaths, bool serviceMode = false, string? startupHint = null)
     {
+        TryCleanupUpdateTempDirectory();
+
         Mutex? mutex = null;
         var createdNew = true;
         try
@@ -1015,7 +1331,7 @@ internal static class Program
         AppDomain.CurrentDomain.UnhandledException += OnUnhandledException;
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        using var mainForm = new StatusSettingsForm(shellSendPaths, serviceMode);
+        using var mainForm = new StatusSettingsForm(shellSendPaths, serviceMode, startupHint);
         Application.Run(mainForm);
         GC.KeepAlive(mutex);
         mutex?.Dispose();

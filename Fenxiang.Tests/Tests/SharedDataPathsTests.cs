@@ -243,4 +243,22 @@ internal sealed class SharedDataPathsTests
             ServiceInstaller.EnsureFirewallRules(temp.Combine("missing.exe")),
             "a missing exe must be rejected without touching the real firewall");
     }
+
+    [Test]
+    public static void ServiceInstaller_ParseExecutablePathFromBinaryPath_HandlesQuotedUnquotedAndEmpty()
+    {
+        Check.Equal(
+            Path.GetFullPath(@"C:\Program Files\Fenxiang\fenxiang.exe"),
+            ServiceInstaller.ParseExecutablePathFromBinaryPath(@"""C:\Program Files\Fenxiang\fenxiang.exe"" --service"),
+            "quoted binary path with spaces yields the quoted executable path");
+
+        Check.Equal(
+            Path.GetFullPath(@"D:\Apps\Fenxiang\fenxiang.exe"),
+            ServiceInstaller.ParseExecutablePathFromBinaryPath(@"D:\Apps\Fenxiang\fenxiang.exe --service"),
+            "unquoted binary path yields the first whitespace-delimited token");
+
+        Check.Null(ServiceInstaller.ParseExecutablePathFromBinaryPath(null), "null binary path returns null");
+        Check.Null(ServiceInstaller.ParseExecutablePathFromBinaryPath(string.Empty), "empty binary path returns null");
+        Check.Null(ServiceInstaller.ParseExecutablePathFromBinaryPath("   "), "whitespace-only binary path returns null");
+    }
 }
