@@ -10,12 +10,35 @@ namespace Fenxiang.Radio;
 /// </summary>
 public static class WindowsNetworkProfileHelper
 {
+    private const long CacheTtlMs = 10_000;
+    private static readonly object CacheLock = new();
+    private static IReadOnlySet<Guid>? _cachedIds;
+    private static long _cachedAtTick;
+
+    /// <summary>
+    /// Clears the cached WWAN adapter GUID set so the next lookup refreshes from WinRT.
+    /// </summary>
+    public static void InvalidateCache()
+    {
+        lock (CacheLock)
+        {
+            _cachedIds = null;
+            _cachedAtTick = 0;
+        }
+    }
+
     /// <summary>
     /// Best-effort enumeration of the network adapter GUIDs that back an active
     /// WWAN/cellular connection profile. Returns an empty set on any failure.
     /// </summary>
     public static IReadOnlySet<Guid> GetWwanAdapterIds()
     {
+        lock (CacheLock)
+        {
+            if (_cachedIds is not null && (Environment.TickCount64 - _cachedAtTick) < CacheTtlMs)
+                return _cachedIds;
+        }
+
         var ids = new HashSet<Guid>();
         try
         {
@@ -44,6 +67,12 @@ public static class WindowsNetworkProfileHelper
         catch
         {
             // Best effort: WinRT availability is never fatal.
+        }
+
+        lock (CacheLock)
+        {
+            _cachedIds = ids;
+            _cachedAtTick = Environment.TickCount64;
         }
 
         return ids;

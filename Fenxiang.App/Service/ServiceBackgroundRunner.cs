@@ -135,6 +135,7 @@ public static class ServiceBackgroundRunner
 
         private void OnNetworkAddressChanged(object? sender, EventArgs e)
         {
+            WindowsNetworkProfileHelper.InvalidateCache();
             int generation = Interlocked.Increment(ref _networkChangeGeneration);
             _ = DebouncedReconcileAsync(generation);
         }

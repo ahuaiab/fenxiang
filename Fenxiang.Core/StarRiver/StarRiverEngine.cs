@@ -54,6 +54,7 @@ internal sealed class BufferedTcpChannel : IDisposable
     public string PeerIp { get; }
     public string LocalIp { get; }
     public bool IsEof { get; private set; }
+    internal Socket RawSocket => _client.Client;
 
     private static string ExtractIpv4(EndPoint? ep)
     {
@@ -128,6 +129,20 @@ internal sealed class BufferedTcpChannel : IDisposable
         }
     }
 
+    internal static void WaitAnyReadable(List<Socket> readSockets, int timeoutUs)
+    {
+        if (readSockets.Count == 0)
+            return;
+        try
+        {
+            Socket.Select(readSockets, null, null, timeoutUs);
+        }
+        catch
+        {
+            // A socket may have closed concurrently; the caller re-checks IsEof.
+        }
+    }
+
     private void EnsureWritable(int minFree)
     {
         if (_head == _tail)
@@ -151,18 +166,21 @@ internal sealed class BufferedTcpChannel : IDisposable
         }
     }
 
-    private async Task<int> FillPendingAsync(int timeoutMs, CancellationToken ct)
+    private Task<int> FillPendingAsync(int timeoutMs, CancellationToken ct)
     {
-        if (IsEof) return 0;
+        if (IsEof) return Task.FromResult(0);
         EnsureWritable(65536);
-        if (_stream.DataAvailable)
+        bool immediate = false;
+        try { immediate = _stream.DataAvailable || _client.Client.Available > 0; }
+        catch { IsEof = true; return Task.FromResult(0); }
+        if (immediate)
         {
-            int n = await _stream.ReadAsync(_buf.AsMemory(_tail, _buf.Length - _tail), ct);
-            if (n == 0) { IsEof = true; return 0; }
+            int n = _client.Client.Receive(_buf, _tail, _buf.Length - _tail, SocketFlags.None);
+            if (n == 0) { IsEof = true; return Task.FromResult(0); }
             _tail += n;
-            return n;
+            return Task.FromResult(n);
         }
-        if (timeoutMs <= 0) return 0;
+        if (timeoutMs <= 0) return Task.FromResult(0);
 
         // Use Poll on socket for clean zero-exception non-blocking wait (avoids cancelling NetworkStream!)
         int waitUs = Math.Min(timeoutMs, 250) * 1000;
@@ -172,18 +190,18 @@ internal sealed class BufferedTcpChannel : IDisposable
             int remUs = (int)Math.Min(waitUs, Math.Max(1000, (timeoutMs - sw.ElapsedMilliseconds) * 1000));
             bool ready;
             try { ready = _client.Client.Poll(remUs, SelectMode.SelectRead); }
-            catch { IsEof = true; return 0; }
+            catch { IsEof = true; return Task.FromResult(0); }
 
             if (ready)
             {
                 EnsureWritable(65536);
                 int n = _client.Client.Receive(_buf, _tail, _buf.Length - _tail, SocketFlags.None);
-                if (n == 0) { IsEof = true; return 0; }
+                if (n == 0) { IsEof = true; return Task.FromResult(0); }
                 _tail += n;
-                return n;
+                return Task.FromResult(n);
             }
         }
-        return 0;
+        return Task.FromResult(0);
     }
 
     public async Task<byte[]?> TryReadFrameAsync(int timeoutMs, CancellationToken ct)
@@ -258,8 +276,51 @@ internal sealed class BufferedTcpChannel : IDisposable
                     return total;
                 }
             }
+            if (IsEof) return 0;
+
+            bool hasPartialFrame = PendingCount > 0;
+
+            if (timeoutMs <= 0)
+            {
+                if (HasQueuedOrSocketData)
+                {
+                    int gotImmediate = await FillPendingAsync(0, ct);
+                    if (gotImmediate == 0) return 0;
+                    continue;
+                }
+                return 0;
+            }
+
+            if (hasPartialFrame)
+            {
+                int effectiveBudget = Math.Max(timeoutMs, 100);
+                var idleSw = System.Diagnostics.Stopwatch.StartNew();
+                while (true)
+                {
+                    if (PendingCount >= 8)
+                    {
+                        int total = 8 + ((_buf[_head + 6] << 8) | _buf[_head + 7]);
+                        if (PendingCount >= total)
+                        {
+                            if (destination.Length < total)
+                                throw new InvalidDataException($"DFile frame too large: {total}");
+                            Buffer.BlockCopy(_buf, _head, destination, 0, total);
+                            _head += total;
+                            return total;
+                        }
+                    }
+                    if (IsEof) return 0;
+                    int idleRem = timeoutMs - (int)idleSw.ElapsedMilliseconds;
+                    int budgetRem = effectiveBudget - (int)sw.ElapsedMilliseconds;
+                    if (idleRem <= 0 || budgetRem <= 0) return 0;
+                    int gotPartial = await FillPendingAsync(Math.Min(idleRem, budgetRem), ct);
+                    if (gotPartial == 0) return 0;
+                    idleSw.Restart();
+                }
+            }
+
             int rem = timeoutMs - (int)sw.ElapsedMilliseconds;
-            if (rem <= 0 || IsEof) return 0;
+            if (rem <= 0) return 0;
             int got = await FillPendingAsync(rem, ct);
             if (got == 0) return 0;
         }
@@ -779,9 +840,9 @@ public sealed class StarRiverEngine : IDisposable
                 if (fileChan != null && fileKey != null)
                 {
                     var drainSw = System.Diagnostics.Stopwatch.StartNew();
-                    while (drained < 1024 && drainSw.ElapsedMilliseconds < 100)
+                    while (drained < 2048 && drainSw.ElapsedMilliseconds < 150)
                     {
-                        int dfLen = await fileChan.TryReadDFileIntoAsync(dfileFrameBuf, drained == 0 ? 2 : 0, ct);
+                        int dfLen = await fileChan.TryReadDFileIntoAsync(dfileFrameBuf, drained == 0 ? 15 : 0, ct);
                         if (dfLen == 0)
                         {
                             if (fileChan.IsEof)
@@ -1158,15 +1219,28 @@ public sealed class StarRiverEngine : IDisposable
                         break;
                 }
 
-                if (!progressed) await Task.Delay(1, ct);
+                if (!progressed)
+                {
+                    var readSockets = new List<Socket>(5);
+                    if (fileChan != null && !fileChan.IsEof) readSockets.Add(fileChan.RawSocket);
+                    if (byteChan != null && !byteChan.IsEof) readSockets.Add(byteChan.RawSocket);
+                    if (!control.IsEof) readSockets.Add(control.RawSocket);
+                    if (byteListener != null) readSockets.Add(byteListener.Server);
+                    if (fileListener != null) readSockets.Add(fileListener.Server);
+                    if (readSockets.Count > 0)
+                        BufferedTcpChannel.WaitAnyReadable(readSockets, 15_000);
+                    else
+                        await Task.Delay(1, ct);
+                }
             }
 
             if (doneCount == 0)
                 throw new InvalidOperationException("未接收到任何文件");
 
-            fileChan?.GracefulClose(doneAcked ? 200 : 600);
-            byteChan?.GracefulClose(200);
-            control.GracefulClose(200);
+            int closeDrain = doneAcked ? 20 : 400;
+            fileChan?.GracefulClose(closeDrain);
+            byteChan?.GracefulClose(20);
+            control.GracefulClose(20);
             return new StarRiverReceiveResult(saved, totalReceived, clipText, Math.Max(1L, swTotal.ElapsedMilliseconds));
         }
         finally
@@ -1651,7 +1725,7 @@ public sealed class StarRiverEngine : IDisposable
                         LogMessage?.Invoke($"[5684发送-S10] {doneMsg}");
                         ProgressChanged?.Invoke(new StarRiverTransferProgress("send", peerName, peerIp, files[^1].Name, totalSent, totalBytes,
                             totalSent / 1048576.0 / Math.Max(0.05, sendSw.Elapsed.TotalSeconds), true, true, doneMsg));
-                        return new StarRiverSendResult(names, totalSent);
+                        return new StarRiverSendResult(names, totalSent, Math.Max(1L, sendSw.ElapsedMilliseconds));
                     }
                 }
             }
@@ -1722,7 +1796,12 @@ public sealed class StarRiverEngine : IDisposable
         var lastActivity = DateTime.UtcNow;
         var lastEmit = DateTime.MinValue;
         byte[] readBuf = new byte[StarRiverCrypto.DFileMaxContent];
-        var writeBatch = new List<byte>(320 * 1024);
+        const int FlushThreshold = 512 * 1024;
+        byte[] batchBuf = new byte[FlushThreshold + 70000];
+        int batchPos = 0;
+        using AesGcm? sendAesGcm = cipher == DFileCipher.Aes128Gcm && fileKey.Length >= 16
+            ? new AesGcm(fileKey.AsSpan(0, 16), 16)
+            : null;
 
         async Task SendDoneAckAsync(ushort tr)
         {
@@ -1763,21 +1842,23 @@ public sealed class StarRiverEngine : IDisposable
                     using var fs = new FileStream(item.FullPath, FileMode.Open, FileAccess.Read, FileShare.Read, 256 * 1024);
                     uint chunkSeq = 0;
                     long offset = 0;
-                    writeBatch.Clear();
+                    batchPos = 0;
                     while (offset < item.Size)
                     {
                         int n = await fs.ReadAsync(readBuf, ct);
                         if (n == 0) break;
                         offset += n;
                         byte dflag = offset >= item.Size ? (byte)3 : (chunkSeq == 0 ? (byte)0 : (byte)1);
-                        byte[] pkt = StarRiverCrypto.DFileBuildDataBlock(cipher, fileKey, readBuf.AsSpan(0, n), chunkSeq++, dflag, item.Id, tr);
-                        writeBatch.AddRange(pkt);
+                        int pktLen = StarRiverCrypto.DFileBuildDataBlockInto(
+                            cipher, fileKey, readBuf.AsSpan(0, n), chunkSeq++, dflag, item.Id, tr,
+                            batchBuf.AsSpan(batchPos), sendAesGcm);
+                        batchPos += pktLen;
                         batchWritten += n;
 
-                        if (writeBatch.Count >= 256 * 1024)
+                        if (batchPos >= FlushThreshold)
                         {
-                            await fileChan.WriteAsync(writeBatch.ToArray(), ct);
-                            writeBatch.Clear();
+                            await fileChan.WriteMemoryAsync(batchBuf.AsMemory(0, batchPos), ct);
+                            batchPos = 0;
                             lastActivity = DateTime.UtcNow;
                         }
                         if ((DateTime.UtcNow - lastEmit).TotalMilliseconds >= 180)
@@ -1789,10 +1870,10 @@ public sealed class StarRiverEngine : IDisposable
                                 "send", peerName, peerIp, item.Name, nowSent, grandTotal, mbps, false, true, $"正在发送 {item.Name}"));
                         }
                     }
-                    if (writeBatch.Count > 0)
+                    if (batchPos > 0)
                     {
-                        await fileChan.WriteAsync(writeBatch.ToArray(), ct);
-                        writeBatch.Clear();
+                        await fileChan.WriteMemoryAsync(batchBuf.AsMemory(0, batchPos), ct);
+                        batchPos = 0;
                     }
                 }
             }
