@@ -40,6 +40,7 @@ public sealed class ShareReceiveEngine : IAsyncDisposable, IDisposable
     private static readonly TimeSpan PreviewWaitTimeout = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan GoIdleTimeout = TimeSpan.FromSeconds(45);
     private static readonly TimeSpan PostTransferGoGrace = TimeSpan.FromSeconds(4);
+    private static readonly TimeSpan AdvertisingKeepaliveInterval = TimeSpan.FromMinutes(15);
     private const int DtcpReadTimeoutMs = 60000;
     private const int DfileReadTimeoutMs = 60000;
 
@@ -1445,7 +1446,7 @@ public sealed class ShareReceiveEngine : IAsyncDisposable, IDisposable
         {
             while (!ct.IsCancellationRequested)
             {
-                await Task.Delay(TimeSpan.FromSeconds(60), ct).ConfigureAwait(false);
+                await Task.Delay(AdvertisingKeepaliveInterval, ct).ConfigureAwait(false);
                 if (ct.IsCancellationRequested || !_running || _disposed)
                     return;
 

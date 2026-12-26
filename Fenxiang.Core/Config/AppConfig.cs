@@ -51,10 +51,11 @@ public sealed class AppConfig
     public bool AutoAcceptInbound { get; set; } = true;
 
     /// <summary>
-    /// 默认 <c>true</c>：当物理局域网在线且 5684 局域网通道运行中时，暂停被动的
-    /// 蓝牙 <c>0e50</c> 广播，避免手机「华为分享」列表中同时出现两个同名设备。
+    /// 默认 <c>false</c>：BLE 与 5684 局域网双通道并行，确保跨网段 / AP 隔离 /
+    /// 无同 Wi-Fi 等任意环境下只要有蓝牙即可发现和收发；设为 <c>true</c> 时才在
+    /// 物理局域网在线期间暂停被动蓝牙广播。
     /// </summary>
-    public bool SingleBroadcastPreferLan { get; set; } = true;
+    public bool SingleBroadcastPreferLan { get; set; } = false;
 
     /// <summary>
     /// Whether the Explorer file context menu "发送" is registered.

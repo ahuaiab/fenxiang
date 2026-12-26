@@ -24,9 +24,16 @@ public sealed class IntelHciAdvertiser : IBleAdvertiser
     private const ushort VendorOpcode = 0xFC3B;
     private const ushort IntelManufacturer = 2;
 
-    // Values recovered from an anonymous public BLE advertisement capture.
-    // 32 units = 20 ms; 0x13 = connectable + scannable + legacy advertising.
-    private const byte IntervalUnits = 32;
+    // Advertising interval units are 0.625 ms each. The Intel AX210 firmware
+    // crashes when its dual advertising instances are driven at the extreme
+    // 20 ms (32 units) cadence, so the cadence is now mode-dependent:
+    //   passive background receive: 100 ms .. 150 ms
+    //   active wake transmit:       30 ms .. 50 ms
+    // 0x13 = connectable + scannable + legacy advertising.
+    private const ushort PassiveIntervalMinUnits = 160; // 100 ms
+    private const ushort PassiveIntervalMaxUnits = 240; // 150 ms
+    private const ushort ActiveWakeIntervalMinUnits = 48; // 30 ms
+    private const ushort ActiveWakeIntervalMaxUnits = 80; // 50 ms
     private const ushort EventProperties = 0x13;
 
     private const uint TokenAdjustPrivileges = 0x0020;
@@ -89,6 +96,12 @@ public sealed class IntelHciAdvertiser : IBleAdvertiser
                 EnableLoadDriverPrivilege();
                 SelectIntelRadio();
 
+                // Interval is mode-dependent: passive background receive uses a
+                // 100..150 ms cadence, active wake transmit uses 30..50 ms.
+                var (intervalMinUnits, intervalMaxUnits) = config.ActiveWake
+                    ? (ActiveWakeIntervalMinUnits, ActiveWakeIntervalMaxUnits)
+                    : (PassiveIntervalMinUnits, PassiveIntervalMaxUnits);
+
                 foreach (var instance in config.Instances)
                 {
                     var instanceId = (byte)instance.InstanceId;
@@ -102,7 +115,7 @@ public sealed class IntelHciAdvertiser : IBleAdvertiser
                     // Parameters alone do not enable advertising. Only claim
                     // ownership after the controller accepted them, so cleanup
                     // never disables an OS-owned instance.
-                    Send(ModernParams(instanceId));
+                    Send(ModernParams(instanceId, intervalMinUnits, intervalMaxUnits));
                     _ownedInstances.Add(instanceId);
 
                     Send(ModernData(0x37, instanceId, instance.Advertising));
@@ -319,7 +332,7 @@ public sealed class IntelHciAdvertiser : IBleAdvertiser
         return wire;
     }
 
-    private static byte[] ModernParams(byte id)
+    internal static byte[] ModernParams(byte id, ushort intervalMinUnits, ushort intervalMaxUnits)
     {
         var value = new byte[28];
         value[0] = 0x36;
@@ -328,8 +341,12 @@ public sealed class IntelHciAdvertiser : IBleAdvertiser
         value[3] = id;
         value[4] = (byte)EventProperties;
         value[5] = (byte)(EventProperties >> 8);
-        value[6] = IntervalUnits;
-        value[9] = IntervalUnits;
+        value[6] = (byte)(intervalMinUnits & 0xFF);
+        value[7] = (byte)(intervalMinUnits >> 8);
+        value[8] = 0;
+        value[9] = (byte)(intervalMaxUnits & 0xFF);
+        value[10] = (byte)(intervalMaxUnits >> 8);
+        value[11] = 0;
         value[12] = 7;
         value[23] = 1;
         value[25] = 1;

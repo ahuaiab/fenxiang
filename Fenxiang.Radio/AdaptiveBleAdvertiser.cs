@@ -5,10 +5,14 @@ namespace Fenxiang.Radio;
 /// <summary>
 /// Chooses the advertising backend at start time.
 ///
-/// The vendor HCI path is always attempted first. Only a missing vendor radio
-/// or a vendor IOCTL failure falls back to the WinRT BLE backend, so machines
-/// with the supported HCI radio keep the original behaviour unchanged. Other
-/// radio failures (for example access denied) are surfaced to the caller.
+/// The standard AOSP multi-advertising HCI backend (<c>0xFD53</c>/<c>0xFD54</c>)
+/// is always attempted first. It targets modern multi-adapter radios such as
+/// the Intel AX210 and avoids the Intel private <c>0xFC3B</c> command, which
+/// can crash the Netwtw14 firmware (error 5007). Only an IOCTL failure, a
+/// missing Bluetooth radio or an access denial falls back to the WinRT BLE
+/// backend, and only when that also fails is the Intel private
+/// <c>0xFC3B</c> backend tried as the last resort. Other radio failures are
+/// surfaced to the caller.
 /// </summary>
 public sealed class AdaptiveBleAdvertiser : IBleAdvertiser
 {
@@ -36,15 +40,15 @@ public sealed class AdaptiveBleAdvertiser : IBleAdvertiser
     }
 
     /// <summary>
-    /// Starts the vendor HCI backend, falling back to the generic WinRT backend
-    /// only when no supported vendor radio is present or its IOCTL failed.
+    /// Starts the standard AOSP multi-advertising HCI backend, falling back to
+    /// the WinRT BLE backend and finally the Intel private HCI backend.
     /// </summary>
     /// <exception cref="ArgumentNullException">When <paramref name="config"/> is null.</exception>
     /// <exception cref="ObjectDisposedException">When this instance was disposed.</exception>
     /// <exception cref="InvalidOperationException">When advertising is already running.</exception>
     /// <exception cref="RadioException">
-    /// The original vendor failure when it is not eligible for fallback, or the
-    /// WinRT failure when the fallback cannot start.
+    /// The original failure when it is not eligible for fallback, or the
+    /// failure of the last backend that could not start.
     /// </exception>
     public void Start(BleAdvertisementConfig config)
     {
@@ -57,25 +61,6 @@ public sealed class AdaptiveBleAdvertiser : IBleAdvertiser
             if (_active is not null)
                 throw new InvalidOperationException("BLE advertising is already running.");
 
-            var intel = new IntelHciAdvertiser();
-            try
-            {
-                intel.Start(config);
-                _active = intel;
-                return;
-            }
-            catch (RadioException ex) when (
-                ex.Reason is RadioFailureReason.IntelDriverNotFound
-                    or RadioFailureReason.IoctlFailed)
-            {
-                intel.Dispose();
-            }
-            catch
-            {
-                intel.Dispose();
-                throw;
-            }
-
             var multiAdv = new MultiAdvHciAdvertiser();
             try
             {
@@ -85,7 +70,8 @@ public sealed class AdaptiveBleAdvertiser : IBleAdvertiser
             }
             catch (RadioException ex) when (
                 ex.Reason is RadioFailureReason.IoctlFailed
-                    or RadioFailureReason.BluetoothUnavailable)
+                    or RadioFailureReason.BluetoothUnavailable
+                    or RadioFailureReason.AccessDenied)
             {
                 multiAdv.Dispose();
             }
@@ -95,18 +81,35 @@ public sealed class AdaptiveBleAdvertiser : IBleAdvertiser
                 throw;
             }
 
-            var fallback = new WinRtBleAdvertiser();
+            var winrt = new WinRtBleAdvertiser();
             try
             {
-                fallback.Start(config);
+                winrt.Start(config);
+                _active = winrt;
+                return;
+            }
+            catch (RadioException ex) when (ex.Reason is RadioFailureReason.BluetoothUnavailable)
+            {
+                winrt.Dispose();
             }
             catch
             {
-                fallback.Dispose();
+                winrt.Dispose();
                 throw;
             }
 
-            _active = fallback;
+            var intel = new IntelHciAdvertiser();
+            try
+            {
+                intel.Start(config);
+            }
+            catch
+            {
+                intel.Dispose();
+                throw;
+            }
+
+            _active = intel;
         }
     }
 

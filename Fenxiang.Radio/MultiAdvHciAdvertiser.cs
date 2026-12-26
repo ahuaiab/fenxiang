@@ -26,8 +26,13 @@ public sealed class MultiAdvHciAdvertiser : IBleAdvertiser
     private const byte SubcmdSetScanResp = 0x03;
     private const byte SubcmdSetEnable = 0x05;
 
-    private const ushort IntervalMinUnits = 0x0020; // 20 ms
-    private const ushort IntervalMaxUnits = 0x0030; // 30 ms
+    // Advertising interval units are 0.625 ms each. Cadence is mode-dependent:
+    //   passive background receive: 100 ms .. 150 ms
+    //   active wake transmit:       30 ms .. 50 ms
+    private const ushort PassiveIntervalMinUnits = 160; // 100 ms
+    private const ushort PassiveIntervalMaxUnits = 240; // 150 ms
+    private const ushort ActiveWakeIntervalMinUnits = 48; // 30 ms
+    private const ushort ActiveWakeIntervalMaxUnits = 80; // 50 ms
     private const byte AdvTypeConnectableScannableUndirected = 0x00; // ADV_IND
     private const byte OwnAddressTypePublic = 0x00;
     private const byte AllAdvChannels = 0x07;
@@ -81,6 +86,12 @@ public sealed class MultiAdvHciAdvertiser : IBleAdvertiser
                 EnableLoadDriverPrivilege();
                 SelectMultiAdvCapableRadio(requiredInstances: config.Instances.Count);
 
+                // Interval is mode-dependent: passive background receive uses a
+                // 100..150 ms cadence, active wake transmit uses 30..50 ms.
+                var (intervalMinUnits, intervalMaxUnits) = config.ActiveWake
+                    ? (ActiveWakeIntervalMinUnits, ActiveWakeIntervalMaxUnits)
+                    : (PassiveIntervalMinUnits, PassiveIntervalMaxUnits);
+
                 foreach (var instance in config.Instances)
                 {
                     var id = checked((byte)instance.InstanceId);
@@ -88,7 +99,9 @@ public sealed class MultiAdvHciAdvertiser : IBleAdvertiser
                     // Best-effort reclaim in case a prior run left the slot enabled.
                     TrySendVendor(OpcodeMultiAdv, BuildEnablePayload(id, enable: false), out _);
 
-                    SendMultiAdv(BuildSetParamsPayload(id, _radioAddress), "set_params");
+                    SendMultiAdv(
+                        BuildSetParamsPayload(id, _radioAddress, intervalMinUnits, intervalMaxUnits),
+                        "set_params");
                     SendMultiAdv(BuildSetDataPayload(SubcmdSetAdvData, id, instance.Advertising), "set_adv_data");
 
                     if (instance.ScanResponse.Length > 0)
@@ -131,14 +144,18 @@ public sealed class MultiAdvHciAdvertiser : IBleAdvertiser
 
     // ---- payload builders (AOSP LE_Multi_Advt_Command 0xFD54) ------------
 
-    internal static byte[] BuildSetParamsPayload(byte instanceId, ulong publicAddress)
+    internal static byte[] BuildSetParamsPayload(
+        byte instanceId,
+        ulong publicAddress,
+        ushort intervalMinUnits = PassiveIntervalMinUnits,
+        ushort intervalMaxUnits = PassiveIntervalMaxUnits)
     {
         var p = new byte[24];
         p[0] = SubcmdSetParams;
-        p[1] = (byte)(IntervalMinUnits & 0xFF);
-        p[2] = (byte)(IntervalMinUnits >> 8);
-        p[3] = (byte)(IntervalMaxUnits & 0xFF);
-        p[4] = (byte)(IntervalMaxUnits >> 8);
+        p[1] = (byte)(intervalMinUnits & 0xFF);
+        p[2] = (byte)(intervalMinUnits >> 8);
+        p[3] = (byte)(intervalMaxUnits & 0xFF);
+        p[4] = (byte)(intervalMaxUnits >> 8);
         p[5] = AdvTypeConnectableScannableUndirected;
         p[6] = OwnAddressTypePublic;
         for (var i = 0; i < 6; i++)

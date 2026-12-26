@@ -80,6 +80,29 @@ public sealed class StarRiverDiscovery : IDisposable
 
     public void TriggerScan() => _scanRequested = true;
 
+    /// <summary>
+    /// Re-arms the multicast group memberships and forces an immediate scan so
+    /// that a Wi-Fi flash/reconnect (even with the same IP) re-discovers the
+    /// phone within one second. Thread-safe: reads the current socket and
+    /// never throws.
+    /// </summary>
+    public void RefreshNetworkBindings()
+    {
+        var udp = _udp;
+        if (udp is null) return;
+        try
+        {
+            TryJoinMulticastGroups(udp.Client);
+        }
+        catch { }
+
+        // Drop the per-host 2 s answer throttle so the phone is answered
+        // immediately on the next discovery beacon instead of waiting out the
+        // stale throttle window left over from before the reconnect.
+        _lastAnswerUtc.Clear();
+        TriggerScan();
+    }
+
     public bool Start()
     {
         if (_udp != null) return true;
@@ -89,12 +112,7 @@ public sealed class StarRiverDiscovery : IDisposable
             sock.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
             sock.EnableBroadcast = true;
             sock.Bind(new IPEndPoint(IPAddress.Any, Port));
-            try
-            {
-                sock.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.AddMembership,
-                    new MulticastOption(IPAddress.Parse("224.0.0.1"), IPAddress.Any));
-            }
-            catch { }
+            TryJoinMulticastGroups(sock);
 
             // Suppress Windows UDP WSAECONNRESET (10054) on ICMP Port Unreachable
             try { sock.IOControl(unchecked((int)0x9800000C), [0], null); } catch { }
@@ -259,6 +277,38 @@ public sealed class StarRiverDiscovery : IDisposable
             catch (OperationCanceledException) { break; }
             catch (ObjectDisposedException) { break; }
             catch { await Task.Delay(300, ct).ConfigureAwait(false); }
+        }
+    }
+
+    private static void TryJoinMulticastGroups(Socket sock)
+    {
+        // Base membership on the wildcard interface (kept from the original bind).
+        try
+        {
+            sock.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.AddMembership,
+                new MulticastOption(IPAddress.Parse("224.0.0.1"), IPAddress.Any));
+        }
+        catch { }
+
+        // A Wi-Fi reconnect / NIC reset can invalidate the kernel's multicast
+        // membership state, so the phone's unicast discovery answers stop
+        // arriving. Drop + re-add the group per physical interface to rebuild
+        // the membership on the freshly associated adapter.
+        foreach (var nic in NetworkFilter.GetActivePhysicalSubnets())
+        {
+            try
+            {
+                sock.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.DropMembership,
+                    new MulticastOption(IPAddress.Parse("224.0.0.1"), nic.LocalIp));
+            }
+            catch { }
+
+            try
+            {
+                sock.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.AddMembership,
+                    new MulticastOption(IPAddress.Parse("224.0.0.1"), nic.LocalIp));
+            }
+            catch { }
         }
     }
 

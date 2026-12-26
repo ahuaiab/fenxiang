@@ -79,6 +79,7 @@ public static class ServiceBackgroundRunner
 
             ServiceIpcServer? server = null;
             NetworkAddressChangedEventHandler? networkHandler = null;
+            NetworkAvailabilityChangedEventHandler? availabilityHandler = null;
             try
             {
                 server = new ServiceIpcServer(
@@ -94,8 +95,13 @@ public static class ServiceBackgroundRunner
 
                 // Physical-NIC topology changes can flip the single-broadcast
                 // decision; reconcile the receive channel after a short debounce.
-                networkHandler = OnNetworkAddressChanged;
+                // Wi-Fi flash reconnects that keep the same IP may only raise
+                // NetworkAvailabilityChanged, so both events drive the same
+                // debounced reconciliation.
+                networkHandler = OnNetworkChanged;
+                availabilityHandler = OnNetworkChanged;
                 NetworkChange.NetworkAddressChanged += networkHandler;
+                NetworkChange.NetworkAvailabilityChanged += availabilityHandler;
 
                 await Task.Delay(Timeout.InfiniteTimeSpan, ct).ConfigureAwait(false);
             }
@@ -113,6 +119,8 @@ public static class ServiceBackgroundRunner
             {
                 if (networkHandler is not null)
                     NetworkChange.NetworkAddressChanged -= networkHandler;
+                if (availabilityHandler is not null)
+                    NetworkChange.NetworkAvailabilityChanged -= availabilityHandler;
 
                 server?.Dispose();
                 _lifetime.Cancel();
@@ -133,7 +141,7 @@ public static class ServiceBackgroundRunner
 
         // ---- network-change reconciliation ----------------------------------
 
-        private void OnNetworkAddressChanged(object? sender, EventArgs e)
+        private void OnNetworkChanged(object? sender, EventArgs e)
         {
             WindowsNetworkProfileHelper.InvalidateCache();
             NetworkFilter.InvalidateCache();
@@ -198,6 +206,16 @@ public static class ServiceBackgroundRunner
                 {
                     WriteTrace("rx_resume:network_change");
                     await StartReceiveAsync(ct).ConfigureAwait(false);
+                }
+
+                // Re-arm the StarRiver multicast groups and force an immediate
+                // scan after a Wi-Fi flash/reconnect, even in single-broadcast
+                // mode where the BLE receive channel is paused. This is
+                // independent of the shouldPause coordination above.
+                if (_lanDiscovery is not null && NetworkFilter.GetActivePhysicalSubnets().Count > 0)
+                {
+                    _lanDiscovery.RefreshNetworkBindings();
+                    WriteTrace("lan_discovery_refreshed");
                 }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
