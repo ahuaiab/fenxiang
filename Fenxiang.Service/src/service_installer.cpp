@@ -345,8 +345,11 @@ void ServiceInstaller::install_and_start(const std::string& exe_path, bool resta
 void ServiceInstaller::stop_and_uninstall() {
     ScHandle scm = open_scm(SC_MANAGER_CONNECT);
     DWORD open_err = 0;
-    SC_HANDLE raw =
-        open_service_raw(scm.handle, SERVICE_NAME, SERVICE_STOP | SERVICE_QUERY_STATUS, open_err);
+    // DeleteService requires DELETE access on the handle, so ask for it when
+    // opening; otherwise the stop succeeds but DeleteService fails with
+    // ERROR_ACCESS_DENIED and the registration is left behind.
+    SC_HANDLE raw = open_service_raw(scm.handle, SERVICE_NAME,
+                                     SERVICE_STOP | SERVICE_QUERY_STATUS | DELETE, open_err);
     if (raw == nullptr) {
         if (open_err == ERROR_SERVICE_DOES_NOT_EXIST) {
             return;
