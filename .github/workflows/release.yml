@@ -60,35 +60,27 @@ jobs:
           }
           exit 0
 
-      - name: Package release (self-contained Windows App SDK folder)
+      - name: Package release (standalone static Win32 binary)
         shell: pwsh
         run: |
           $ver = "${{ steps.resolve-version.outputs.version }}"
-          $src = "x64\Release\Fenxiang.App"
+          $srcExe = "x64\Release\Fenxiang.App\Fenxiang.App.exe"
           $dist = "dist"
           $stage = Join-Path $dist "fenxiang-v$ver-win-x64"
           $zip = Join-Path $dist "fenxiang-v$ver-win-x64.zip"
 
-          if (-not (Test-Path (Join-Path $src 'Fenxiang.App.exe'))) {
-            throw "Build output not found: $src\Fenxiang.App.exe"
+          if (-not (Test-Path $srcExe)) {
+            throw "Build output not found: $srcExe"
           }
+
+          $printedVer = & $srcExe --version
+          Write-Output "Binary version output: $printedVer"
 
           if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
 
-          # Ship the whole self-contained output (exe + Windows App SDK / WinUI runtime, resources, xbf, pri),
-          # minus compiler/linker intermediates that are not needed at runtime.
-          $exclude = @('.pdb', '.lib', '.exp', '.ilk')
-          Get-ChildItem -Path $src -Force | Where-Object {
-            $_.PSIsContainer -or ($exclude -notcontains $_.Extension.ToLowerInvariant())
-          } | Copy-Item -Destination $stage -Recurse -Force
-
-          # Keep only English/Chinese UI resources; drop the other ~80 locale folders
-          # that the self-contained Windows App SDK runtime ships (MRT falls back to en-us).
-          $keep = @('en-us', 'en-gb', 'zh-cn', 'zh-tw')
-          Get-ChildItem -Path $stage -Directory | Where-Object {
-            $_.Name -match '^[a-z]{2,3}(-[A-Za-z0-9]+)*$' -and ($keep -notcontains $_.Name.ToLowerInvariant())
-          } | Remove-Item -Recurse -Force
+          # Static /MT Win32 binary: zero external VC++/.NET/WinUI runtime required.
+          Copy-Item -Path $srcExe -Destination (Join-Path $stage 'Fenxiang.App.exe') -Force
 
           if (Test-Path $zip) { Remove-Item -Force $zip }
           Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -CompressionLevel Optimal

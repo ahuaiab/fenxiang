@@ -15,15 +15,15 @@ Fenxiang 是一个面向 Windows 10（x64）的开源近场互传工具，支持
 
 ---
 
-同局域网 5684 高速通道可独立工作；如需启用跨网 / 无局域网的 BLE + Wi-Fi Direct 通道，首次使用前请在「Fenxiang 设置」窗口的「密钥配置」区域点击 「选择」，选择用户自行下载的官方华为电脑管家安装包后点击 「提取」。
+同局域网 5684 高速通道可独立工作；如需启用跨网 / 无局域网的 BLE + Wi-Fi Direct 通道，首次使用前可执行 `Fenxiang.App.exe --import-dir <已解压的官方华为电脑管家目录>` 导入密钥，或将提取好的 `share.key` 放入 `%PROGRAMDATA%\Fenxiang\auth\share.key`。
 
 ---
 
  运行模式与自动更新
 
-- 本程序以**纯托盘、无主窗口**方式运行（进程内嵌后台传输与射频引擎），零 WinUI 3 / Windows App SDK 依赖；托盘退出后后台引擎随之中止，不会在系统服务列表驻留后台服务。
-- 左键或右键点击托盘图标即可打开全部控制菜单（通信共享、开机自启、接收目录、检查更新、镜像配置、日志与配置）。
-- 点击菜单中的「检查更新」可手动检查 GitHub 新版本（「配置更新镜像...」支持自定义 GitHub 加速前缀，失败自动回退直连），发现新版本后可一键下载、校验 SHA-256 并原地替换重启。
+- 本程序为 `/MT` 静态链接的**单文件纯 Win32 托盘应用**（进程内嵌后台传输与射频引擎），零 VC++ / .NET / WinUI 运行时依赖，双击即用；托盘退出后后台引擎随之中止，不会在系统服务列表驻留后台服务。
+- 左键或右键点击托盘图标即可打开全部控制菜单（后台引擎/通信共享状态、开启/断开/绑定通信共享、解除通信绑定、开机自动启动、设置接收目录、检查更新、配置更新镜像、打开/清理/提交反馈日志、打开配置目录、退出程序）。
+- 点击菜单中的「检查更新 vX.Y.Z」可手动检查 GitHub 新版本（「配置更新镜像」支持自定义 GitHub 加速前缀，失败自动回退直连），发现新版本后可一键下载、校验 SHA-256 并原地替换重启。
 
 ---
 
@@ -40,12 +40,12 @@ Fenxiang 是一个面向 Windows 10（x64）的开源近场互传工具，支持
  问题反馈与日志提交
 
 - 4 步日志收集与提交指引：
-  1. 打开「Fenxiang 后台服务设置」窗口，点击 「清理日志」 清空历史记录。
+  1. 点击托盘菜单中的 「清理历史日志」 清空历史记录。
   2. 复现一次需要反馈的问题（发送、接收或通知异常等）。
-  3. 获取以下两个已脱敏的纯文本日志（可通过 `Win + R` 打开对应目录）：
-     - 后台服务与传输主日志（最关键）：`%PROGRAMDATA%\Fenxiang\service.log`（`Win + R` 输入 `%PROGRAMDATA%\Fenxiang`）
-     - 界面 / 右键发送 / 桌面通知日志：`%LOCALAPPDATA%\Fenxiang\startup.log`（`Win + R` 输入 `%LOCALAPPDATA%\Fenxiang`）
-  4. 前往 GitHub 仓库的 Issues → New issue → Bug 反馈 模板上传这两个日志文件，并注明：Fenxiang 版本（窗口标题或 `Fenxiang.App.exe --version`）、Windows 版本、蓝牙网卡型号、手机型号与系统版本，以及传输场景（同局域网 5684 / 跨网 BLE+Wi-Fi Direct）。
+  3. 点击托盘菜单中的 「提交反馈日志」（会自动定位日志目录并打开 GitHub Bug 反馈页面）；也可通过 `Win + R` 手动获取以下两个已脱敏的纯文本日志：
+     - 后台引擎与传输主日志（最关键）：`%PROGRAMDATA%\Fenxiang\service.log`（`Win + R` 输入 `%PROGRAMDATA%\Fenxiang`）
+     - 托盘 / 右键发送 / 桌面通知日志：`%LOCALAPPDATA%\Fenxiang\startup.log`（`Win + R` 输入 `%LOCALAPPDATA%\Fenxiang`）
+  4. 在 GitHub Bug 反馈页面上传这两个日志文件，并注明：Fenxiang 版本（托盘菜单「检查更新 vX.Y.Z」或 `Fenxiang.App.exe --version`）、Windows 版本、蓝牙网卡型号、手机型号与系统版本，以及传输场景（同局域网 5684 / 跨网 BLE+Wi-Fi Direct）。
 - 隐私与安全提示：
   - 上述两个日志仅记录 UTC 时间戳、事件标签与脱敏统计，不包含密钥、热点口令、蓝牙 MAC 原文、文件名或用户路径，可安全公开提交。
   - 切勿上传 `share.key`、`modem_trust.json`、`config.json`、`ipc.json` 或任何私钥/密钥文件。
@@ -81,10 +81,10 @@ msbuild Fenxiang.sln /m /restore /p:Configuration=Release /p:Platform=x64
 .\x64\Release\Fenxiang.Tests.exe
 ```
 
-- 构建产物输出到 `x64\Release\Fenxiang.App\`（精简纯 Win32 产物 `Fenxiang.App.exe` + `Assets\app.ico`）。
+- 构建产物输出为单文件 `x64\Release\Fenxiang.App\Fenxiang.App.exe`（`/MT` 静态链接，零外部运行库依赖）。
 - 版本号来源：`Fenxiang.App/app_backend.h` 中的 `APP_VERSION_STRING`，同时需同步 `Fenxiang.App/Fenxiang.rc` 中显示的版本。
 
 
 自动构建与发布（GitHub Actions）：
 - 推送到 `main` / Pull Request：只编译、跑测试并把 zip 上传为 Actions Artifact（`fenxiang-win-x64-unsigned`），不发布 Release。
-- 推送 `vX.Y.Z` 标签（先同步上述三处版本号）：自动编译、打包，并创建或更新对应 Release（仅正式版，无预发布）附加 `fenxiang-vX.Y.Z-win-x64.zip` 与 `SHA256SUMS.txt`。
+- 推送 `vX.Y.Z` 标签（先同步上述两处版本号）：自动编译、打包，并创建或更新对应 Release（仅正式版，无预发布）附加 `fenxiang-vX.Y.Z-win-x64.zip` 与 `SHA256SUMS.txt`。
