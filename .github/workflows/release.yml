@@ -6,8 +6,6 @@ on:
     tags: [ 'v*' ]
   pull_request:
     branches: [ main ]
-  release:
-    types: [ published ]
   workflow_dispatch:
 
 permissions:
@@ -101,7 +99,7 @@ jobs:
   publish-release:
     name: Publish Release Assets
     needs: build
-    if: ${{ vars.SIGNPATH_ENABLED != 'true' && (github.event_name == 'release' || (github.event_name == 'push' && github.ref_type == 'tag')) }}
+    if: ${{ vars.SIGNPATH_ENABLED != 'true' && github.event_name == 'push' && github.ref_type == 'tag' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -121,20 +119,15 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
           VERSION: ${{ needs.build.outputs.app-version }}
           SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           ls -l release-assets
 
-          # Only tags (vX.Y.Z) and manually published Releases publish assets;
+          # Only tags (vX.Y.Z) publish release assets;
           # pushes to main just build and upload the Actions artifact.
-          if [ "$EVENT_NAME" = "release" ]; then
-            tag="$RELEASE_TAG"
-          else
-            tag="$REF_NAME"
-          fi
+          tag="$REF_NAME"
 
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" release-assets/* --clobber
