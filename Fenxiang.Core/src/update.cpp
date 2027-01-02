@@ -698,13 +698,13 @@ std::optional<ReleaseUpdateInfo> ReleaseUpdateClient::parse_latest_release_json(
             }
 
             std::string lowered = ascii_lower(asset_name);
-            // Legacy .NET builds shipped *-win-x64-fdd.exe / -standalone.exe;
-            // the current C++ build ships a single *-win-x64.zip. Accept both so
-            // old releases and new ones are both discoverable.
+            // Current static /MT Win32 build ships *-win-x64.exe; also accept
+            // *-win-x64.zip and legacy .NET asset names.
+            const bool is_single_exe = ends_with_ci(lowered, "-win-x64.exe");
             const bool is_zip = ends_with_ci(lowered, "-win-x64.zip");
             bool is_preferred = (preferred_variant == PublishVariant::Fdd)
-                                    ? ends_with_ci(lowered, "-win-x64-fdd.exe") || is_zip
-                                    : ends_with_ci(lowered, "-win-x64-standalone.exe") || is_zip;
+                                    ? (is_single_exe || ends_with_ci(lowered, "-win-x64-fdd.exe") || is_zip)
+                                    : (is_single_exe || ends_with_ci(lowered, "-win-x64-standalone.exe") || is_zip);
 
             auto make_info = [&]() {
                 ReleaseUpdateInfo info;

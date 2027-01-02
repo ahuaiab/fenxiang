@@ -280,14 +280,28 @@ StagedUpdateResult SelfUpdater::download_and_stage(
         }
     }
 
-    if (on_progress) on_progress("解压中...", 100);
-    std::string extract_err;
-    if (!extract_zip_with_tar(zip_path, staging_dir, &extract_err)) {
-        out.error_message = extract_err;
-        return out;
+    const std::filesystem::path staged_exe = staging_dir / L"Fenxiang.App.exe";
+    std::wstring asset_ext = zip_path.extension().wstring();
+    for (wchar_t& ch : asset_ext) {
+        if (ch >= L'A' && ch <= L'Z') ch = static_cast<wchar_t>(ch - L'A' + L'a');
+    }
+    if (asset_ext == L".exe") {
+        if (on_progress) on_progress("准备中...", 100);
+        std::filesystem::copy_file(zip_path, staged_exe,
+                                   std::filesystem::copy_options::overwrite_existing, ec);
+        if (ec) {
+            out.error_message = "准备更新程序失败";
+            return out;
+        }
+    } else {
+        if (on_progress) on_progress("解压中...", 100);
+        std::string extract_err;
+        if (!extract_zip_with_tar(zip_path, staging_dir, &extract_err)) {
+            out.error_message = extract_err;
+            return out;
+        }
     }
 
-    const std::filesystem::path staged_exe = staging_dir / L"Fenxiang.App.exe";
     if (!std::filesystem::is_regular_file(staged_exe, ec) || ec) {
         out.error_message = "更新包内缺少 Fenxiang.App.exe";
         return out;

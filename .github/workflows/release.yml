@@ -83,8 +83,7 @@ jobs:
           $ver = "${{ steps.resolve-version.outputs.version }}"
           $srcExe = "x64\Release\Fenxiang.App\Fenxiang.App.exe"
           $dist = "dist"
-          $stage = Join-Path $dist "fenxiang-v$ver-win-x64"
-          $zip = Join-Path $dist "fenxiang-v$ver-win-x64.zip"
+          $outExe = Join-Path $dist "fenxiang-v$ver-win-x64.exe"
 
           if (-not (Test-Path $srcExe)) {
             throw "Build output not found: $srcExe"
@@ -93,17 +92,14 @@ jobs:
           $printedVer = & $srcExe --version
           Write-Output "Binary version output: $printedVer"
 
-          if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
-          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          if (Test-Path $dist) { Remove-Item -Recurse -Force $dist }
+          New-Item -ItemType Directory -Force -Path $dist | Out-Null
 
-          # Static /MT Win32 binary: zero external VC++/.NET/WinUI runtime required.
-          Copy-Item -Path $srcExe -Destination (Join-Path $stage 'Fenxiang.App.exe') -Force
+          # Static /MT Win32 binary: single standalone executable, zero external runtime required.
+          Copy-Item -Path $srcExe -Destination $outExe -Force
 
-          if (Test-Path $zip) { Remove-Item -Force $zip }
-          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -CompressionLevel Optimal
-
-          $hash = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  fenxiang-v$ver-win-x64.zip" | Set-Content -Path (Join-Path $dist 'SHA256SUMS.txt') -Encoding utf8
+          $hash = (Get-FileHash -Path $outExe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  fenxiang-v$ver-win-x64.exe" | Set-Content -Path (Join-Path $dist 'SHA256SUMS.txt') -Encoding utf8
           Get-Content (Join-Path $dist 'SHA256SUMS.txt')
 
       - name: Upload release artifact
@@ -111,7 +107,7 @@ jobs:
         with:
           name: fenxiang-win-x64-unsigned
           path: |
-            dist/fenxiang-v*-win-x64.zip
+            dist/fenxiang-v*-win-x64.exe
             dist/SHA256SUMS.txt
           if-no-files-found: error
 
