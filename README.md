@@ -87,5 +87,5 @@ msbuild Fenxiang.sln /m /restore /p:Configuration=Release /p:Platform=x64
 
 
 自动构建与发布（GitHub Actions）：
-- 推送到 `main`：自动编译、打包，并更新预发布 `nightly`（标题 `Nightly build (main@<sha>)`，含 `fenxiang-v<版本>-win-x64.zip` 与 `SHA256SUMS.txt`）。
-- 推送 `vX.Y.Z` 标签（先同步上述三处版本号）：自动创建或更新对应 Release 并附加 zip 与校验文件。
+- 推送到 `main` / Pull Request：只编译、跑测试并把 zip 上传为 Actions Artifact（`fenxiang-win-x64-unsigned`），不发布 Release。
+- 推送 `vX.Y.Z` 标签（先同步上述三处版本号）：自动编译、打包，并创建或更新对应 Release（仅正式版，无预发布）附加 `fenxiang-vX.Y.Z-win-x64.zip` 与 `SHA256SUMS.txt`。

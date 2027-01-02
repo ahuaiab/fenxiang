@@ -102,7 +102,7 @@ jobs:
   publish-release:
     name: Publish Release Assets
     needs: build
-    if: ${{ vars.SIGNPATH_ENABLED != 'true' && (github.event_name == 'push' || github.event_name == 'release') }}
+    if: ${{ vars.SIGNPATH_ENABLED != 'true' && (github.event_name == 'release' || (github.event_name == 'push' && github.ref_type == 'tag')) }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -129,22 +129,8 @@ jobs:
           set -euo pipefail
           ls -l release-assets
 
-          # Push to main: rolling pre-release "nightly" so every main build is
-          # immediately downloadable without consuming real version tags.
-          if [ "$EVENT_NAME" = "push" ] && [ "$REF_TYPE" = "branch" ]; then
-            tag="nightly"
-            gh release delete "$tag" --yes --cleanup-tag >/dev/null 2>&1 || true
-            gh release create "$tag" release-assets/* \
-              --target "$SHA" \
-              --title "Nightly build (main@${SHA:0:7})" \
-              --prerelease \
-              --notes "自动构建：\`main@${SHA:0:7}\`（v${VERSION}）。非稳定版本，仅供尝鲜与验证；正式版本请下载 \`v*\` 标签对应的 Release。"
-            echo "Published nightly pre-release for main@${SHA:0:7}"
-            exit 0
-          fi
-
-          # Tag push (vX.Y.Z) or manually published Release: create the release
-          # if needed, then attach/replace the zip and checksums.
+          # Only tags (vX.Y.Z) and manually published Releases publish assets;
+          # pushes to main just build and upload the Actions artifact.
           if [ "$EVENT_NAME" = "release" ]; then
             tag="$RELEASE_TAG"
           else
