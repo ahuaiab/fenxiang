@@ -2,7 +2,7 @@
 
 > A lightweight, zero-dependency, native C++20 / WinUI 3 Windows app and background service for local near-field wireless file transfer.
 
-Fenxiang 是一个面向 Windows 10（x64）的开源近场互传工具，支持同局域网高速直传、跨网 / 无局域网 BLE + Wi-Fi Direct 自动回退的双向文件互传，以及通信共享。
+Fenxiang 是一个面向 Windows 10（x64）的开源近场互传工具，支持同局域网高速直传、跨网 / 无局域网的 BLE + Wi-Fi Direct 双向文件互传，以及通信共享。
 
 ---
 
@@ -15,13 +15,13 @@ Fenxiang 是一个面向 Windows 10（x64）的开源近场互传工具，支持
 
 ---
 
-同局域网 5684 高速通道可独立工作；如需启用跨网 / 无局域网的 BLE + Wi-Fi Direct 通道，首次使用前请在「Fenxiang 后台服务设置」窗口的「密钥配置」区域点击 「选择」，选择用户自行下载的官方华为电脑管家安装包（`.exe` / `.zip` / `.7z`）后点击 「提取」。
+同局域网 5684 高速通道可独立工作；如需启用跨网 / 无局域网的 BLE + Wi-Fi Direct 通道，首次使用前请在「Fenxiang 设置」窗口的「密钥配置」区域点击 「选择」，选择用户自行下载的官方华为电脑管家安装包后点击 「提取」。
 
 ---
 
  已知边界
 
-1. 跨网 / 无局域网回退通道的速率与时长限制：同局域网下优先走 5684 高速通道，可稳定传输 GB 级大文件；当设备不在同一局域网而回退至 Windows 10/11 标准 WinRT Wi-Fi Direct Legacy SoftAP 时，受系统 SoftAP 速率（约 3–6 MB/s）与对端无账号会话时长限制（约 120 秒）影响，更适合日常文档、照片、视频与中小批次文件（约 350–600 MB 以内），数 GB 级大文件建议在同一局域网下传输。
+1. 跨网 / 无局域网回退通道的速率与时长限制：同局域网下优先走 5684 高速通道，可稳定传输 GB 级大文件；当设备不在同一局域网而回退至 Windows 10/11 标准 WinRT Wi-Fi Direct Legacy SoftAP 时，受系统 SoftAP 速率与对端无账号会话时长限制（约 120 秒）影响，更适合日常文档、照片、视频与中小批次文件（约 350–600 MB 以内），数 GB 级大文件建议在同一局域网下传输。
 2. 局域网高速通道前提：需电脑与手机处于同一物理局域网且路由器未开启 AP 隔离，系统防火墙允许 UDP/TCP `5684` 通信。
 3. Windows Defender SmartScreen 提示：本地自行编译的未签名 `.exe` 在首次运行时可能触发 SmartScreen 提示，属 Windows 对未签名可执行文件的常规保护行为。
 4. 通信共享与手机「个人热点」互斥：HarmonyOS 在系统层面将通信共享与个人热点互斥，开启通信共享前请先关闭手机个人热点；此外，若本机开启了系统代理（如 Clash/Mihomo），网络切换至蜂窝直连后建议重置代理连接或切换节点以避免旧连接超时。
@@ -76,8 +76,3 @@ msbuild Fenxiang.sln /m /restore /p:Configuration=Release /p:Platform=x64
 - 构建产物输出到 `x64\Release\Fenxiang.App\`（整个文件夹为一个自包含运行目录，不能只拷 `.exe`）。
 - 版本号来源：`Fenxiang.App/app_backend.h` 中的 `APP_VERSION_STRING`，同时需同步 `Fenxiang.App/Fenxiang.rc` 与 `Fenxiang.App/MainWindow.xaml` 中显示的版本。
 
-GitHub Actions（[`.github/workflows/release.yml`](.github/workflows/release.yml)）：
-
-- 推送到 `main`、PR、手动触发（workflow_dispatch）或发布 Release 时，在 `windows-2022`（自带 VS 2022 与 `v143` 工具集）上以 `Release|x64` 编译整个解决方案并运行测试。
-- 构建完成后自动打包 `fenxiang-v<版本>-win-x64.zip` 与 `SHA256SUMS.txt`，作为 Actions Artifact `fenxiang-win-x64-unsigned` 上传。
-- 发布 GitHub Release 时（且仓库变量 `SIGNPATH_ENABLED` 不为 `true`），工作流会把 zip 与校验文件自动附加到该 Release 资产。
