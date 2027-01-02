@@ -218,7 +218,7 @@
                                 VerticalAlignment="Center" Background="Transparent" BorderThickness="0"
                                 ToolTipService.ToolTip="点击检查新版本"
                                 AutomationProperties.Name="检查新版本" AutomationProperties.AutomationId="CheckVersionButton">
-                            <TextBlock Text="v0.6.0" FontSize="13"
+                            <TextBlock Text="v0.6.1" FontSize="13"
                                        Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
                         </Button>
                     </StackPanel>

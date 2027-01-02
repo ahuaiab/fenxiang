@@ -3,6 +3,7 @@ name: Build, Test & Package Fenxiang
 on:
   push:
     branches: [ main ]
+    tags: [ 'v*' ]
   pull_request:
     branches: [ main ]
   release:
@@ -98,10 +99,10 @@ jobs:
             dist/SHA256SUMS.txt
           if-no-files-found: error
 
-  publish-unsigned-release:
-    name: Attach Unsigned Assets to Release
+  publish-release:
+    name: Publish Release Assets
     needs: build
-    if: ${{ github.event_name == 'release' && vars.SIGNPATH_ENABLED != 'true' }}
+    if: ${{ vars.SIGNPATH_ENABLED != 'true' && (github.event_name == 'push' || github.event_name == 'release') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -113,11 +114,49 @@ jobs:
           name: fenxiang-win-x64-unsigned
           path: ./release-assets
 
-      - name: Attach assets to GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            release-assets/fenxiang-v*-win-x64.zip
-            release-assets/SHA256SUMS.txt
+      - name: Publish to GitHub Releases
+        shell: bash
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          VERSION: ${{ needs.build.outputs.app-version }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          ls -l release-assets
+
+          # Push to main: rolling pre-release "nightly" so every main build is
+          # immediately downloadable without consuming real version tags.
+          if [ "$EVENT_NAME" = "push" ] && [ "$REF_TYPE" = "branch" ]; then
+            tag="nightly"
+            gh release delete "$tag" --yes --cleanup-tag >/dev/null 2>&1 || true
+            gh release create "$tag" release-assets/* \
+              --target "$SHA" \
+              --title "Nightly build (main@${SHA:0:7})" \
+              --prerelease \
+              --notes "自动构建：\`main@${SHA:0:7}\`（v${VERSION}）。非稳定版本，仅供尝鲜与验证；正式版本请下载 \`v*\` 标签对应的 Release。"
+            echo "Published nightly pre-release for main@${SHA:0:7}"
+            exit 0
+          fi
+
+          # Tag push (vX.Y.Z) or manually published Release: create the release
+          # if needed, then attach/replace the zip and checksums.
+          if [ "$EVENT_NAME" = "release" ]; then
+            tag="$RELEASE_TAG"
+          else
+            tag="$REF_NAME"
+          fi
+
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" release-assets/* --clobber
+            echo "Uploaded assets to existing release $tag"
+          else
+            gh release create "$tag" release-assets/* \
+              --title "Fenxiang $tag" \
+              --generate-notes
+            echo "Created release $tag with assets"
+          fi

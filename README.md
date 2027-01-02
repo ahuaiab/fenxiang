@@ -85,3 +85,7 @@ msbuild Fenxiang.sln /m /restore /p:Configuration=Release /p:Platform=x64
 - 构建产物输出到 `x64\Release\Fenxiang.App\`（整个文件夹为一个自包含运行目录，不能只拷 `.exe`）。
 - 版本号来源：`Fenxiang.App/app_backend.h` 中的 `APP_VERSION_STRING`，同时需同步 `Fenxiang.App/Fenxiang.rc` 与 `Fenxiang.App/MainWindow.xaml` 中显示的版本。
 
+
+自动构建与发布（GitHub Actions）：
+- 推送到 `main`：自动编译、打包，并更新预发布 `nightly`（标题 `Nightly build (main@<sha>)`，含 `fenxiang-v<版本>-win-x64.zip` 与 `SHA256SUMS.txt`）。
+- 推送 `vX.Y.Z` 标签（先同步上述三处版本号）：自动创建或更新对应 Release 并附加 zip 与校验文件。
