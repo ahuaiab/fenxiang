@@ -22,6 +22,12 @@
     <CharacterSet>Unicode</CharacterSet>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <PropertyGroup>
+    <RestoreProjectStyle>PackageReference</RestoreProjectStyle>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectCapability Include="PackageReferences" />
+  </ItemGroup>
   <ItemDefinitionGroup>
     <ClCompile>
       <LanguageStandard>stdcpp20</LanguageStandard>
@@ -56,6 +62,10 @@
     <ProjectReference Include="..\Fenxiang.Service\Fenxiang.Service.vcxproj">
       <Project>{A1B2C3D4-0005-4000-8000-000000000005}</Project>
     </ProjectReference>
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Pin the same C++/WinRT version as Fenxiang.App so winrt/base.h does not differ from the SDK copy at link time. -->
+    <PackageReference Include="Microsoft.Windows.CppWinRT" Version="2.0.240405.15" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
