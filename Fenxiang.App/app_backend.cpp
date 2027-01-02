@@ -363,9 +363,7 @@ bool AppBackend::restart_engine() {
 }
 
 bool AppBackend::is_engine_running() const noexcept {
-    if (impl_->engine.is_running()) return true;
-    return fenxiang::service::ServiceInstaller::query_state() ==
-           fenxiang::service::ServiceState::Running;
+    return impl_->engine.is_running();
 }
 
 fenxiang::AppConfig AppBackend::load_config() const {

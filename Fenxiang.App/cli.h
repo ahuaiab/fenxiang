@@ -25,8 +25,10 @@ struct NotifyArgs {
 };
 
 struct ApplyUpdateArgs {
+    std::optional<std::string> source;
     std::optional<std::string> target;
     int32_t wait_pid = 0;
+    bool restart_service = false;
     bool reopen_ui = false;
 
     bool operator==(const ApplyUpdateArgs& other) const noexcept = default;

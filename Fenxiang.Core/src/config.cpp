@@ -435,7 +435,8 @@ std::string serialize_config_json(const AppConfig& c) {
     out += "  \"singleBroadcastPreferLan\": " + std::string(c.single_broadcast_prefer_lan ? "true" : "false") + ",\n";
     out += "  \"shellContextMenu\": " + std::string(c.shell_context_menu ? "true" : "false") + ",\n";
     out += "  \"closeToTray\": " + std::string(c.close_to_tray ? "true" : "false") + ",\n";
-    out += "  \"skippedUpdateVersion\": " + opt_str(c.skipped_update_version) + "\n";
+    out += "  \"skippedUpdateVersion\": " + opt_str(c.skipped_update_version) + ",\n";
+    out += "  \"updateMirrorPrefix\": " + opt_str(c.update_mirror_prefix) + "\n";
     out += "}";
     return out;
 }
@@ -502,6 +503,11 @@ std::optional<AppConfig> parse_config_json(const std::string& json) {
     if ((v = get("skippedupdateversion")) != nullptr) {
         if (v->type == JsonValue::Type::String) cfg.skipped_update_version = v->s;
         else if (v->type == JsonValue::Type::Null) cfg.skipped_update_version = std::nullopt;
+        else return std::nullopt;
+    }
+    if ((v = get("updatemirrorprefix")) != nullptr) {
+        if (v->type == JsonValue::Type::String) cfg.update_mirror_prefix = v->s;
+        else if (v->type == JsonValue::Type::Null) cfg.update_mirror_prefix = std::nullopt;
         else return std::nullopt;
     }
 
@@ -585,6 +591,7 @@ AppConfig AppConfig::defaults() {
     c.shell_context_menu = true;
     c.close_to_tray = true;
     c.skipped_update_version = std::nullopt;
+    c.update_mirror_prefix = std::nullopt;
     return c;
 }
 

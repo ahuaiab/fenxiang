@@ -66,6 +66,8 @@ using HttpGetFn = std::function<HttpResult(const std::string& url,
                                            const std::optional<std::string>& user_agent,
                                            const std::optional<std::string>& accept)>;
 
+using DownloadProgressFn = std::function<void(uint64_t downloaded_bytes, uint64_t total_bytes)>;
+
 class ReleaseUpdateClient {
 public:
     static constexpr const char* DEFAULT_LATEST_RELEASE_API_URL =
@@ -78,6 +80,22 @@ public:
     // Only allows HTTPS downloads from the approved GitHub release hosts.
     static bool is_trusted_download_url(const std::optional<std::string>& url);
 
+    // Normalizes a GitHub mirror prefix (e.g. `https://gh-proxy.com/`).
+    // Returns nullopt for empty or invalid values.
+    static std::optional<std::string> normalize_mirror_prefix(
+        const std::optional<std::string>& raw);
+
+    // Prepends a valid mirror prefix to `url`, or returns `url` unchanged.
+    static std::string apply_mirror_prefix(const std::string& url,
+                                           const std::optional<std::string>& mirror_prefix);
+
+    // Parses `SHA256SUMS.txt` and returns the lowercase 64-char hex digest for `asset_name`.
+    static std::optional<std::string> parse_sha256_for_asset(const std::string& checksums_text,
+                                                             const std::string& asset_name);
+
+    // Streams `file_path` and returns its lowercase SHA-256 hex digest.
+    static std::optional<std::string> compute_file_sha256_hex(const std::string& file_path);
+
     // Parses a GitHub "latest release" JSON document, honouring the preferred
     // publish variant. Returns nullopt for draft/prerelease releases or when
     // no trusted, downloadable asset is found.
@@ -88,11 +106,21 @@ public:
                                           PublishVariant preferred_variant,
                                           const std::optional<std::string>& api_url);
 
+    static UpdateCheckResult check_latest(const HttpGetFn& client, Version current_version,
+                                          PublishVariant preferred_variant,
+                                          const std::optional<std::string>& api_url,
+                                          const std::optional<std::string>& mirror_prefix);
+
     // Default HTTPS GET over WinHTTP. Sets `User-Agent`, optional `Accept`,
     // and bounded timeouts.
     static HttpResult winhttp_get(const std::string& url,
                                   const std::optional<std::string>& user_agent,
                                   const std::optional<std::string>& accept);
+
+    // Streams a remote file to `dest_path` over WinHTTP.
+    static std::optional<UpdateTransportError> winhttp_download_file(
+        const std::string& url, const std::string& dest_path,
+        const std::optional<std::string>& user_agent, const DownloadProgressFn& on_progress = {});
 };
 
 }  // namespace fenxiang

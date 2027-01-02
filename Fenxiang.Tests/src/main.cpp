@@ -67,6 +67,7 @@
 #include <fenxiang/service/windows_service_host.h>
 #include "cli.h"
 #include "dialogs.h"
+#include "self_updater.h"
 #include "shell_send_pipe.h"
 #include "toast_notifier.h"
 #include "tray.h"
@@ -948,6 +949,7 @@ int main() {
         original.auto_accept_inbound = false;
         original.close_to_tray = false;
         original.skipped_update_version = std::string("0.4.9");
+        original.update_mirror_prefix = std::string("https://gh-proxy.com/");
 
         check(store.save(original), "save returns true");
         std::error_code ec;
@@ -969,6 +971,7 @@ int main() {
         check(reloaded.auto_accept_inbound == original.auto_accept_inbound, "roundtrip auto_accept_inbound");
         check(reloaded.close_to_tray == original.close_to_tray, "roundtrip close_to_tray");
         check(reloaded.skipped_update_version == original.skipped_update_version, "roundtrip skipped_update_version");
+        check(reloaded.update_mirror_prefix == original.update_mirror_prefix, "roundtrip update_mirror_prefix");
     }
 
     // 5. SharedDataPaths resolution
@@ -1177,6 +1180,57 @@ int main() {
             check(res.has_update, "check_latest reports new version");
             check(res.latest.has_value() && res.latest->version == Version{0, 6, 0},
                   "check_latest latest 0.6.0");
+
+            // Mirror prefix normalization, application, fallback, and SHA-256 helpers.
+            check(ReleaseUpdateClient::normalize_mirror_prefix(std::string("  https://gh-proxy.com  ")) ==
+                      std::optional<std::string>{"https://gh-proxy.com/"},
+                  "normalize_mirror_prefix appends trailing slash");
+            check(!ReleaseUpdateClient::normalize_mirror_prefix(std::string("ftp://bad")).has_value(),
+                  "normalize_mirror_prefix rejects non-http scheme");
+            check(ReleaseUpdateClient::apply_mirror_prefix("https://github.com/a/b.zip",
+                                                           std::string("https://mirror.example")) ==
+                      "https://mirror.example/https://github.com/a/b.zip",
+                  "apply_mirror_prefix prepends normalized prefix");
+
+            std::vector<std::string> requested_urls;
+            HttpGetFn fallback_mock = [&](const std::string& req_url, const std::optional<std::string>&,
+                                          const std::optional<std::string>&) -> HttpResult {
+                requested_urls.push_back(req_url);
+                if (req_url.rfind("https://mirror.example/", 0) == 0) {
+                    return UpdateTransportError{UpdateTransportErrorKind::Network, "mirror down"};
+                }
+                HttpResponseData d;
+                d.bytes.assign(json.begin(), json.end());
+                return d;
+            };
+            auto fb_res = ReleaseUpdateClient::check_latest(
+                fallback_mock, Version{0, 5, 0}, PublishVariant::Fdd, std::nullopt,
+                std::string("https://mirror.example"));
+            check(fb_res.has_update && requested_urls.size() == 2 &&
+                      requested_urls[0].rfind("https://mirror.example/", 0) == 0 &&
+                      requested_urls[1] == ReleaseUpdateClient::DEFAULT_LATEST_RELEASE_API_URL,
+                  "check_latest falls back to direct URL when mirror fails");
+
+            const std::string sums =
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  empty.zip\n"
+                "0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef *fenxiang-v0.6.4-win-x64.zip\n";
+            check(ReleaseUpdateClient::parse_sha256_for_asset(sums, "fenxiang-v0.6.4-win-x64.zip") ==
+                      std::optional<std::string>{
+                          "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},
+                  "parse_sha256_for_asset parses lowercase hash");
+            {
+                const std::string sha_dir = temp_dir("update-sha256");
+                std::error_code ec;
+                fs::create_directories(fs::path(wpath(sha_dir)), ec);
+                const std::string empty_file = join(sha_dir, "empty.bin");
+                {
+                    std::ofstream ofs(fs::path(wpath(empty_file)), std::ios::binary);
+                }
+                check(ReleaseUpdateClient::compute_file_sha256_hex(empty_file) ==
+                          std::optional<std::string>{
+                              "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
+                      "compute_file_sha256_hex matches empty SHA-256");
+            }
         }
 
         // Already latest (equal version).
@@ -8159,11 +8213,41 @@ int main() {
 
             CliError err;
             const auto au = parse_apply_update_args(
-                {"--apply-update", "--target", "C:\\app.exe", "--wait-pid", "1234", "--reopen-ui"},
+                {"--apply-update", "--source", "C:\\stage", "--target", "C:\\app",
+                 "--wait-pid", "1234", "--restart-service", "--reopen-ui"},
                 &err);
-            check(au.has_value() && au->target == std::optional<std::string>{"C:\\app.exe"} &&
-                      au->wait_pid == 1234 && au->reopen_ui,
+            check(au.has_value() && au->source == std::optional<std::string>{"C:\\stage"} &&
+                      au->target == std::optional<std::string>{"C:\\app"} &&
+                      au->wait_pid == 1234 && au->restart_service && au->reopen_ui,
                   "app cli parse_apply_update_args valid");
+            check(is_headless_cli_invocation({"--apply-update"}),
+                  "app cli --apply-update is headless");
+
+            {
+                const std::string upd_dir = temp_dir("self-updater-copy");
+                const std::string src_dir = join(upd_dir, "src");
+                const std::string dst_dir = join(upd_dir, "dst");
+                std::error_code ec;
+                fs::create_directories(fs::path(wpath(join(src_dir, "Assets"))), ec);
+                fs::create_directories(fs::path(wpath(dst_dir)), ec);
+                {
+                    std::ofstream(fs::path(wpath(join(src_dir, "Fenxiang.App.exe")))) << "new-exe";
+                    std::ofstream(fs::path(wpath(join(src_dir, "Assets\\app.ico")))) << "ico";
+                    std::ofstream(fs::path(wpath(join(src_dir, "debug.pdb")))) << "skip";
+                    std::ofstream(fs::path(wpath(join(dst_dir, "Fenxiang.App.exe")))) << "old-exe";
+                }
+                std::string copy_err;
+                const bool copied = SelfUpdater::copy_directory_with_retry(src_dir, dst_dir, &copy_err);
+                std::string content;
+                {
+                    std::ifstream ifs(fs::path(wpath(join(dst_dir, "Fenxiang.App.exe"))));
+                    std::getline(ifs, content);
+                }
+                check(copied && content == "new-exe" &&
+                          fs::exists(fs::path(wpath(join(dst_dir, "Assets\\app.ico"))), ec) &&
+                          !fs::exists(fs::path(wpath(join(dst_dir, "debug.pdb"))), ec),
+                      "app self_updater copy_directory_with_retry overwrites and skips pdb");
+            }
 
             const auto au_bad =
                 parse_apply_update_args({"--apply-update", "--wait-pid", "abc"}, &err);
@@ -8258,6 +8342,50 @@ int main() {
             check(modem_menu_action("idle", false) == ModemMenuAction::Bind &&
                       std::string(modem_menu_label("idle", false)) == "通信共享（未绑定）",
                   "app tray modem idle+unbound -> Bind");
+
+            TrayMenuStatus st;
+            st.engine_running = true;
+            st.engine_status = "后台引擎：离线直连已就绪";
+            st.version = "v0.6.3";
+            st.modem_state = "connected";
+            st.modem_bound = true;
+            st.modem_summary = "通信共享：已连接";
+            st.auto_start = true;
+            const auto connected_items = build_tray_menu_items(st);
+
+            auto has_id = [](const std::vector<TrayMenuItemInfo>& items, std::string_view id) {
+                for (const auto& item : items) {
+                    if (item.id == id) return true;
+                }
+                return false;
+            };
+            bool has_send_or_open_settings = false;
+            for (const auto& item : connected_items) {
+                if (item.id == "send" || item.id == "open" ||
+                    item.label.find("发送文件") != std::string::npos ||
+                    item.label.find("打开设置") != std::string::npos) {
+                    has_send_or_open_settings = true;
+                }
+            }
+            check(!has_send_or_open_settings &&
+                      has_id(connected_items, "header_engine") &&
+                      has_id(connected_items, "header_modem") &&
+                      has_id(connected_items, "modem") &&
+                      has_id(connected_items, "modem_unbind") &&
+                      has_id(connected_items, "auto_start") &&
+                      has_id(connected_items, "pick_save_dir") &&
+                      has_id(connected_items, "check_update") &&
+                      has_id(connected_items, "config_mirror") &&
+                      has_id(connected_items, "open_logs") &&
+                      has_id(connected_items, "clear_logs") &&
+                      has_id(connected_items, "submit_feedback") &&
+                      has_id(connected_items, "open_config") &&
+                      has_id(connected_items, "exit"),
+                  "app tray menu items pure-tray layout");
+
+            const auto unbound_items = build_tray_menu_items("idle", false);
+            check(!has_id(unbound_items, "modem_unbind"),
+                  "app tray menu items omit modem_unbind when unbound");
         }
 
         // 61.6 shell_send_pipe loopback roundtrip, bad token, and 400ms debounce merge

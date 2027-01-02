@@ -33,6 +33,7 @@ struct AppConfig {
     bool shell_context_menu = true;
     bool close_to_tray = true;
     std::optional<std::string> skipped_update_version;
+    std::optional<std::string> update_mirror_prefix;
 
     static AppConfig defaults();
     static std::string default_save_directory();

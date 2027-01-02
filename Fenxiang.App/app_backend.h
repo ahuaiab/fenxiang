@@ -14,7 +14,7 @@
 namespace fenxiang {
 namespace app {
 
-inline constexpr const char* APP_VERSION_STRING = "0.6.3";
+inline constexpr const char* APP_VERSION_STRING = "0.6.4";
 
 struct TrafficStats {
     int64_t rx_bytes = 0;

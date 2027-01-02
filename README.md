@@ -1,6 +1,6 @@
  Fenxiang
 
-> A lightweight, zero-dependency, native C++20 / WinUI 3 Windows app and background service for local near-field wireless file transfer.
+> A lightweight, zero-dependency, native C++20 / Win32 Windows tray app for local near-field wireless file transfer.
 
 Fenxiang 是一个面向 Windows 10（x64）的开源近场互传工具，支持同局域网高速直传、跨网 / 无局域网的 BLE + Wi-Fi Direct 双向文件互传，以及通信共享。
 
@@ -19,16 +19,11 @@ Fenxiang 是一个面向 Windows 10（x64）的开源近场互传工具，支持
 
 ---
 
- 首次启动与后台服务
+ 运行模式与自动更新
 
-- 首次启动（或检测到后台服务未运行时）会弹出一次 UAC 提示，以管理员权限执行 `Fenxiang.App.exe --install-service`：注册并启动系统服务 `FenxiangService`（`LocalSystem`、自动启动）、更新服务可执行文件路径，并写入 5684 防火墙规则。允许后蓝牙发现、跨网 Wi-Fi Direct、通信共享与局域网直传功能全部可用。
-- 若取消 UAC 或安装失败，程序会降级为**进程内嵌模式**（仅当前用户权限）运行，并在设置窗口顶部显示黄色提示条：此时蓝牙广播（需要 `SeLoadDriverPrivilege`）、通信共享与防火墙规则不可用。点击提示条中的「安装服务」可再次触发安装；也可手动以管理员身份运行 `Fenxiang.App.exe --install-service`。
-- 自动安装每次安装只会尝试一次：取消或失败后会写入 `%LOCALAPPDATA%\Fenxiang\service_install_declined.flag`，之后启动直接进入内嵌模式并显示提示条，不再重复弹 UAC；成功安装后该标记会自动删除。
-- 设置窗口右上角有「安装服务 / 卸载服务」开关按钮，实时反映 SCM 状态：服务运行中显示「卸载服务」，未安装或已停止显示「安装服务」。
-  - 点击「安装服务」：提权（UAC）重新注册并启动 `FenxiangService`，服务会指向当前目录的 `Fenxiang.App.exe`。
-  - 点击「卸载服务」：确认后提权停止并删除 `FenxiangService`、移除 5684 防火墙规则，然后自动回退到进程内嵌模式，并在顶部提示功能受限；同时写入跳过标记，下次启动不会自动再弹 UAC（按钮仍可随时重新安装）。
-  - 等价命令行：`Fenxiang.App.exe --uninstall-service`（管理员身份）。
-- 更新版本：**不要原地覆盖旧目录**（运行中的服务会锁住旧 exe）。下载新版本 zip → 解压到新目录 → 直接运行新目录里的 `Fenxiang.App.exe` → 若服务指向别的目录，程序会强制提权重装并把服务改指向新版本（UAC 点「是」）；确认新版本工作后删除旧目录即可。点击窗口左下角版本号可检查更新并打开下载页。
+- 本程序以**纯托盘、无主窗口**方式运行（进程内嵌后台传输与射频引擎），零 WinUI 3 / Windows App SDK 依赖；托盘退出后后台引擎随之中止，不会在系统服务列表驻留后台服务。
+- 左键或右键点击托盘图标即可打开全部控制菜单（通信共享、开机自启、接收目录、检查更新、镜像配置、日志与配置）。
+- 点击菜单中的「检查更新」可手动检查 GitHub 新版本（「配置更新镜像...」支持自定义 GitHub 加速前缀，失败自动回退直连），发现新版本后可一键下载、校验 SHA-256 并原地替换重启。
 
 ---
 
@@ -69,14 +64,14 @@ Fenxiang 是一个面向 Windows 10（x64）的开源近场互传工具，支持
 
 ## 构建与发布
 
-仓库根目录即 C++20 / WinUI 3 工程根目录，解决方案为 [`Fenxiang.sln`](Fenxiang.sln)（`x64` 平台，`Release` / `Debug`）：
+仓库根目录即 C++20 / Win32 工程根目录，解决方案为 [`Fenxiang.sln`](Fenxiang.sln)（`x64` 平台，`Release` / `Debug`）：
 
 | 项目 | 类型 | 说明 |
 | --- | --- | --- |
 | `Fenxiang.Core` | 静态库 | 协议、配置、认证、局域网（StarRiver）/ 通信共享核心实现 |
 | `Fenxiang.Radio` | 静态库 | BLE、Wi-Fi Direct、射频与通信共享射频通道 |
-| `Fenxiang.Service` | 静态库 | 后台服务（`--service`）与通信共享引擎 |
-| `Fenxiang.App` | WinUI 3 应用 | 桌面界面、托盘、CLI、通知（产物 `Fenxiang.App.exe`，Windows App SDK 自包含） |
+| `Fenxiang.Service` | 静态库 | 后台引擎（`BackgroundRunner`）与通信共享引擎 |
+| `Fenxiang.App` | Win32 应用 | 纯托盘桌面应用、CLI、原生通知（产物 `Fenxiang.App.exe`） |
 | `Fenxiang.Tests` | 控制台 | 单元测试与控制台测试程序 `Fenxiang.Tests.exe` |
 
 本地构建（需 Visual Studio 2022 Build Tools、`v143` 工具集、Windows SDK `10.0.26100`）：
@@ -86,8 +81,8 @@ msbuild Fenxiang.sln /m /restore /p:Configuration=Release /p:Platform=x64
 .\x64\Release\Fenxiang.Tests.exe
 ```
 
-- 构建产物输出到 `x64\Release\Fenxiang.App\`（整个文件夹为一个自包含运行目录，不能只拷 `.exe`）。
-- 版本号来源：`Fenxiang.App/app_backend.h` 中的 `APP_VERSION_STRING`，同时需同步 `Fenxiang.App/Fenxiang.rc` 与 `Fenxiang.App/MainWindow.xaml` 中显示的版本。
+- 构建产物输出到 `x64\Release\Fenxiang.App\`（精简纯 Win32 产物 `Fenxiang.App.exe` + `Assets\app.ico`）。
+- 版本号来源：`Fenxiang.App/app_backend.h` 中的 `APP_VERSION_STRING`，同时需同步 `Fenxiang.App/Fenxiang.rc` 中显示的版本。
 
 
 自动构建与发布（GitHub Actions）：

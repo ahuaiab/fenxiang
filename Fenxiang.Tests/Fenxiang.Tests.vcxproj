@@ -36,7 +36,7 @@
       <WarningLevel>Level4</WarningLevel>
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
       <AdditionalOptions>/utf-8 /bigobj %(AdditionalOptions)</AdditionalOptions>
-      <AdditionalIncludeDirectories>..\Fenxiang.App\Generated Files;$(ProjectDir)..\Fenxiang.Core\include;..\Fenxiang.Radio\include;..\Fenxiang.Service\include;..\Fenxiang.App;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)..\Fenxiang.Core\include;..\Fenxiang.Radio\include;..\Fenxiang.Service\include;..\Fenxiang.App;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>_UNICODE;UNICODE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
     <Link>
@@ -44,11 +44,22 @@
       <AdditionalDependencies>bcrypt.lib;crypt32.lib;winhttp.lib;advapi32.lib;ws2_32.lib;iphlpapi.lib;windowsapp.lib;wlanapi.lib;bthprops.lib;setupapi.lib;ole32.lib;oleaut32.lib;wtsapi32.lib;userenv.lib;shell32.lib;taskschd.lib;comdlg32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)'=='Debug'">
+    <ClCompile>
+      <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)'=='Release'">
+    <ClCompile>
+      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+    </ClCompile>
+  </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="src\main.cpp" />
     <ClCompile Include="..\Fenxiang.App\app_backend.cpp" />
     <ClCompile Include="..\Fenxiang.App\cli.cpp" />
     <ClCompile Include="..\Fenxiang.App\dialogs.cpp" />
+    <ClCompile Include="..\Fenxiang.App\self_updater.cpp" />
     <ClCompile Include="..\Fenxiang.App\shell_send_pipe.cpp" />
     <ClCompile Include="..\Fenxiang.App\toast_notifier.cpp" />
     <ClCompile Include="..\Fenxiang.App\tray.cpp" />

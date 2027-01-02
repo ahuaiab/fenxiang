@@ -4,7 +4,6 @@ obj/
 dist/
 out/
 publish/
-/target/
 
 # IDE & Editor
 .vs/

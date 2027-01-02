@@ -6,6 +6,7 @@
 #include "cli.h"
 
 #include "app_backend.h"
+#include "self_updater.h"
 #include "shell_send_pipe.h"
 #include "toast_notifier.h"
 #include "tray.h"
@@ -102,10 +103,10 @@ bool is_headless_cli_invocation(const std::vector<std::string>& args) noexcept {
     const std::string& cmd = args[0];
     return cmd == "--version" || cmd == "--help" || cmd == "-h" || cmd == "--service" ||
            cmd == "--run-background" || cmd == "--notify" || cmd == "--shell-send" ||
-           cmd == "--install-service" || cmd == "--uninstall-service" || cmd == "--import-dir" ||
-           cmd == "--probe-bt" || cmd == "--probe-lan" || cmd == "--probe-p2p-gc" ||
-           cmd == "--probe-modem" || cmd == "--discover" || cmd == "--send" ||
-           cmd == "poc-radio";
+           cmd == "--apply-update" || cmd == "--install-service" ||
+           cmd == "--uninstall-service" || cmd == "--import-dir" || cmd == "--probe-bt" ||
+           cmd == "--probe-lan" || cmd == "--probe-p2p-gc" || cmd == "--probe-modem" ||
+           cmd == "--discover" || cmd == "--send" || cmd == "poc-radio";
 }
 
 NotifyArgs parse_notify_args(const std::vector<std::string>& args) {
@@ -133,7 +134,13 @@ std::optional<ApplyUpdateArgs> parse_apply_update_args(const std::vector<std::st
     ApplyUpdateArgs out;
     for (std::size_t i = 1; i < args.size(); i++) {
         const std::string& arg = args[i];
-        if (arg == "--target") {
+        if (arg == "--source") {
+            if (i + 1 >= args.size()) {
+                if (error_out) *error_out = {2, "missing value for --source"};
+                return std::nullopt;
+            }
+            out.source = args[++i];
+        } else if (arg == "--target") {
             if (i + 1 >= args.size()) {
                 if (error_out) *error_out = {2, "missing value for --target"};
                 return std::nullopt;
@@ -154,6 +161,8 @@ std::optional<ApplyUpdateArgs> parse_apply_update_args(const std::vector<std::st
                 if (error_out) *error_out = {2, "invalid --wait-pid"};
                 return std::nullopt;
             }
+        } else if (arg == "--restart-service") {
+            out.restart_service = true;
         } else if (arg == "--reopen-ui") {
             out.reopen_ui = true;
         } else if (arg.rfind("--", 0) == 0) {
@@ -331,6 +340,16 @@ int32_t run_headless_cli(const std::vector<std::string>& args) {
             print_stderr(std::string("background failed: ") + ex.what() + "\n");
             return 1;
         }
+    }
+
+    if (cmd == "--apply-update") {
+        CliError err;
+        const auto parsed = parse_apply_update_args(args, &err);
+        if (!parsed.has_value()) {
+            print_stderr(err.message + "\n");
+            return err.code;
+        }
+        return SelfUpdater::apply_update(*parsed);
     }
 
     if (cmd == "--install-service") {

@@ -1,6 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <bcrypt.h>
 #include <winhttp.h>
 
 #include "fenxiang/update.h"
@@ -9,9 +10,13 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
+
+#pragma comment(lib, "bcrypt.lib")
+#pragma comment(lib, "winhttp.lib")
 
 namespace fenxiang {
 
@@ -360,6 +365,78 @@ std::optional<Version> parse_version(const std::string& span) {
     return Version{nums[0], nums[1], build};
 }
 
+struct ParsedHttpUrl {
+    bool secure = true;
+    std::string host;
+    DWORD port = INTERNET_DEFAULT_HTTPS_PORT;
+    std::string path;
+};
+
+std::optional<ParsedHttpUrl> parse_http_url(const std::string& url, std::string& err_out) {
+    size_t scheme_sep = url.find("://");
+    if (scheme_sep == std::string::npos) {
+        err_out = "invalid url";
+        return std::nullopt;
+    }
+    std::string scheme = ascii_lower(url.substr(0, scheme_sep));
+    if (scheme != "https" && scheme != "http") {
+        err_out = "unsupported scheme";
+        return std::nullopt;
+    }
+    bool secure = (scheme == "https");
+
+    std::string rest = url.substr(scheme_sep + 3);
+    size_t authority_end = rest.find_first_of("/?#");
+    if (authority_end == std::string::npos) authority_end = rest.size();
+    std::string authority = rest.substr(0, authority_end);
+    if (authority.empty()) {
+        err_out = "invalid url";
+        return std::nullopt;
+    }
+    size_t at = authority.rfind('@');
+    std::string host_port = (at == std::string::npos) ? authority : authority.substr(at + 1);
+
+    std::string host;
+    std::string port_str;
+    if (!host_port.empty() && host_port[0] == '[') {
+        size_t close = host_port.find(']');
+        if (close == std::string::npos) {
+            err_out = "invalid host";
+            return std::nullopt;
+        }
+        host = host_port.substr(1, close - 1);
+        if (close + 1 < host_port.size() && host_port[close + 1] == ':') {
+            port_str = host_port.substr(close + 2);
+        }
+    } else {
+        size_t colon = host_port.find(':');
+        host = (colon == std::string::npos) ? host_port : host_port.substr(0, colon);
+        if (colon != std::string::npos) port_str = host_port.substr(colon + 1);
+    }
+    if (host.empty()) {
+        err_out = "invalid host";
+        return std::nullopt;
+    }
+
+    DWORD port = secure ? INTERNET_DEFAULT_HTTPS_PORT : INTERNET_DEFAULT_HTTP_PORT;
+    if (!port_str.empty()) {
+        int parsed = std::atoi(port_str.c_str());
+        if (parsed <= 0 || parsed > 65535) {
+            err_out = "invalid port";
+            return std::nullopt;
+        }
+        port = static_cast<DWORD>(parsed);
+    }
+
+    std::string path = rest.substr(authority_end);
+    if (path.empty()) path = "/";
+    return ParsedHttpUrl{secure, std::move(host), port, std::move(path)};
+}
+
+bool is_hex_digit(char c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -441,6 +518,122 @@ bool ReleaseUpdateClient::is_trusted_download_url(const std::optional<std::strin
     return ascii_ieq(host, "objects.githubusercontent.com") ||
            ascii_ieq(host, "release-assets.githubusercontent.com") ||
            ascii_ieq(host, "github-releases.githubusercontent.com");
+}
+
+std::optional<std::string> ReleaseUpdateClient::normalize_mirror_prefix(
+    const std::optional<std::string>& raw) {
+    if (!raw) return std::nullopt;
+    std::string s = trim(*raw);
+    if (s.empty()) return std::nullopt;
+    for (unsigned char c : s) {
+        if (c <= ' ') return std::nullopt;
+    }
+    if (!starts_with_ci(s, "https://") && !starts_with_ci(s, "http://")) {
+        return std::nullopt;
+    }
+    const size_t sep = s.find("://");
+    if (sep == std::string::npos || sep + 3 >= s.size() || s[sep + 3] == '/') {
+        return std::nullopt;
+    }
+    if (s.back() != '/') {
+        s.push_back('/');
+    }
+    return s;
+}
+
+std::string ReleaseUpdateClient::apply_mirror_prefix(
+    const std::string& url, const std::optional<std::string>& mirror_prefix) {
+    auto norm = normalize_mirror_prefix(mirror_prefix);
+    if (!norm) return url;
+    return *norm + url;
+}
+
+std::optional<std::string> ReleaseUpdateClient::parse_sha256_for_asset(
+    const std::string& checksums_text, const std::string& asset_name) {
+    if (asset_name.empty()) return std::nullopt;
+    size_t pos = 0;
+    while (pos < checksums_text.size()) {
+        size_t eol = checksums_text.find('\n', pos);
+        std::string line = (eol == std::string::npos)
+                               ? checksums_text.substr(pos)
+                               : checksums_text.substr(pos, eol - pos);
+        pos = (eol == std::string::npos) ? checksums_text.size() : (eol + 1);
+        line = trim(line);
+        if (line.size() < 66) continue;
+
+        bool hex_ok = true;
+        for (size_t i = 0; i < 64; i++) {
+            if (!is_hex_digit(line[i])) {
+                hex_ok = false;
+                break;
+            }
+        }
+        if (!hex_ok) continue;
+        if (line[64] != ' ' && line[64] != '\t') continue;
+
+        std::string name = trim(line.substr(65));
+        if (!name.empty() && name[0] == '*') name = name.substr(1);
+        if (starts_with_ci(name, "./")) name = name.substr(2);
+        if (ascii_ieq(name, asset_name)) {
+            return ascii_lower(line.substr(0, 64));
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<std::string> ReleaseUpdateClient::compute_file_sha256_hex(
+    const std::string& file_path) {
+    const std::wstring wpath = wide_from_utf8(file_path);
+    if (wpath.empty()) return std::nullopt;
+
+    HANDLE file = ::CreateFileW(wpath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return std::nullopt;
+
+    BCRYPT_ALG_HANDLE alg = nullptr;
+    BCRYPT_HASH_HANDLE hash = nullptr;
+    std::optional<std::string> result;
+
+    if (::BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) == 0) {
+        DWORD obj_len = 0;
+        DWORD res_len = 0;
+        if (::BCryptGetProperty(alg, BCRYPT_OBJECT_LENGTH, reinterpret_cast<PUCHAR>(&obj_len),
+                                sizeof(obj_len), &res_len, 0) == 0 &&
+            obj_len > 0) {
+            std::vector<uint8_t> hash_obj(obj_len);
+            if (::BCryptCreateHash(alg, &hash, hash_obj.data(), obj_len, nullptr, 0, 0) == 0) {
+                std::vector<uint8_t> buf(65536);
+                DWORD read_bytes = 0;
+                bool ok = true;
+                while (::ReadFile(file, buf.data(), static_cast<DWORD>(buf.size()), &read_bytes,
+                                  nullptr)) {
+                    if (read_bytes == 0) break;
+                    if (::BCryptHashData(hash, buf.data(), read_bytes, 0) != 0) {
+                        ok = false;
+                        break;
+                    }
+                }
+                if (ok) {
+                    uint8_t digest[32]{};
+                    if (::BCryptFinishHash(hash, digest, sizeof(digest), 0) == 0) {
+                        static constexpr char kHex[] = "0123456789abcdef";
+                        std::string hex;
+                        hex.reserve(64);
+                        for (uint8_t b : digest) {
+                            hex.push_back(kHex[b >> 4]);
+                            hex.push_back(kHex[b & 0x0F]);
+                        }
+                        result = std::move(hex);
+                    }
+                }
+                ::BCryptDestroyHash(hash);
+            }
+        }
+        ::BCryptCloseAlgorithmProvider(alg, 0);
+    }
+
+    ::CloseHandle(file);
+    return result;
 }
 
 std::optional<ReleaseUpdateInfo> ReleaseUpdateClient::parse_latest_release_json(
@@ -549,11 +742,22 @@ UpdateCheckResult ReleaseUpdateClient::check_latest(const HttpGetFn& client,
                                                     Version current_version,
                                                     PublishVariant preferred_variant,
                                                     const std::optional<std::string>& api_url) {
+    return check_latest(client, current_version, preferred_variant, api_url, std::nullopt);
+}
+
+UpdateCheckResult ReleaseUpdateClient::check_latest(
+    const HttpGetFn& client, Version current_version, PublishVariant preferred_variant,
+    const std::optional<std::string>& api_url, const std::optional<std::string>& mirror_prefix) {
     Version normalized = Version::normalize(current_version);
-    std::string url = api_url.value_or(DEFAULT_LATEST_RELEASE_API_URL);
+    std::string base_url = api_url.value_or(DEFAULT_LATEST_RELEASE_API_URL);
     std::string user_agent = "Fenxiang/" + normalized.to_string();
 
-    HttpResult res = client(url, user_agent, "application/vnd.github+json");
+    std::string request_url = apply_mirror_prefix(base_url, mirror_prefix);
+    HttpResult res = client(request_url, user_agent, "application/vnd.github+json");
+    if (std::holds_alternative<UpdateTransportError>(res) && request_url != base_url) {
+        res = client(base_url, user_agent, "application/vnd.github+json");
+    }
+
     if (const auto* err = std::get_if<UpdateTransportError>(&res)) {
         UpdateCheckResult result;
         result.has_update = false;
@@ -585,59 +789,11 @@ UpdateCheckResult ReleaseUpdateClient::check_latest(const HttpGetFn& client,
 HttpResult ReleaseUpdateClient::winhttp_get(const std::string& url,
                                             const std::optional<std::string>& user_agent,
                                             const std::optional<std::string>& accept) {
-    // Parse scheme/host/port/path manually (no query parameter support needed
-    // for the GitHub API endpoint).
-    size_t scheme_sep = url.find("://");
-    if (scheme_sep == std::string::npos) {
-        return UpdateTransportError{UpdateTransportErrorKind::Network, "invalid url"};
+    std::string parse_err;
+    auto parsed = parse_http_url(url, parse_err);
+    if (!parsed) {
+        return UpdateTransportError{UpdateTransportErrorKind::Network, parse_err};
     }
-    std::string scheme = ascii_lower(url.substr(0, scheme_sep));
-    if (scheme != "https" && scheme != "http") {
-        return UpdateTransportError{UpdateTransportErrorKind::Network, "unsupported scheme"};
-    }
-    bool secure = (scheme == "https");
-
-    std::string rest = url.substr(scheme_sep + 3);
-    size_t authority_end = rest.find_first_of("/?#");
-    if (authority_end == std::string::npos) authority_end = rest.size();
-    std::string authority = rest.substr(0, authority_end);
-    if (authority.empty()) {
-        return UpdateTransportError{UpdateTransportErrorKind::Network, "invalid url"};
-    }
-    size_t at = authority.rfind('@');
-    std::string host_port = (at == std::string::npos) ? authority : authority.substr(at + 1);
-
-    std::string host;
-    std::string port_str;
-    if (!host_port.empty() && host_port[0] == '[') {
-        size_t close = host_port.find(']');
-        if (close == std::string::npos) {
-            return UpdateTransportError{UpdateTransportErrorKind::Network, "invalid host"};
-        }
-        host = host_port.substr(1, close - 1);
-        if (close + 1 < host_port.size() && host_port[close + 1] == ':') {
-            port_str = host_port.substr(close + 2);
-        }
-    } else {
-        size_t colon = host_port.find(':');
-        host = (colon == std::string::npos) ? host_port : host_port.substr(0, colon);
-        if (colon != std::string::npos) port_str = host_port.substr(colon + 1);
-    }
-    if (host.empty()) {
-        return UpdateTransportError{UpdateTransportErrorKind::Network, "invalid host"};
-    }
-
-    DWORD port = secure ? INTERNET_DEFAULT_HTTPS_PORT : INTERNET_DEFAULT_HTTP_PORT;
-    if (!port_str.empty()) {
-        int parsed = std::atoi(port_str.c_str());
-        if (parsed <= 0 || parsed > 65535) {
-            return UpdateTransportError{UpdateTransportErrorKind::Network, "invalid port"};
-        }
-        port = static_cast<DWORD>(parsed);
-    }
-
-    std::string path = rest.substr(authority_end);
-    if (path.empty()) path = "/";
 
     std::wstring ua = wide_from_utf8(user_agent.value_or("Fenxiang"));
     HINTERNET session = ::WinHttpOpen(ua.c_str(), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
@@ -645,16 +801,17 @@ HttpResult ReleaseUpdateClient::winhttp_get(const std::string& url,
     if (!session) {
         return UpdateTransportError{UpdateTransportErrorKind::Network, "WinHttpOpen failed"};
     }
-    std::wstring whost = wide_from_utf8(host);
-    HINTERNET conn = ::WinHttpConnect(session, whost.c_str(), static_cast<INTERNET_PORT>(port), 0);
+    std::wstring whost = wide_from_utf8(parsed->host);
+    HINTERNET conn = ::WinHttpConnect(session, whost.c_str(),
+                                      static_cast<INTERNET_PORT>(parsed->port), 0);
     if (!conn) {
         ::WinHttpCloseHandle(session);
         return UpdateTransportError{UpdateTransportErrorKind::Network, "WinHttpConnect failed"};
     }
-    std::wstring wpath = wide_from_utf8(path);
+    std::wstring wpath = wide_from_utf8(parsed->path);
     HINTERNET req = ::WinHttpOpenRequest(conn, L"GET", wpath.c_str(), nullptr, WINHTTP_NO_REFERER,
                                          WINHTTP_DEFAULT_ACCEPT_TYPES,
-                                         secure ? WINHTTP_FLAG_SECURE : 0);
+                                         parsed->secure ? WINHTTP_FLAG_SECURE : 0);
     if (!req) {
         ::WinHttpCloseHandle(conn);
         ::WinHttpCloseHandle(session);
@@ -705,6 +862,125 @@ HttpResult ReleaseUpdateClient::winhttp_get(const std::string& url,
     ::WinHttpCloseHandle(conn);
     ::WinHttpCloseHandle(session);
     return result;
+}
+
+std::optional<UpdateTransportError> ReleaseUpdateClient::winhttp_download_file(
+    const std::string& url, const std::string& dest_path,
+    const std::optional<std::string>& user_agent, const DownloadProgressFn& on_progress) {
+    std::string parse_err;
+    auto parsed = parse_http_url(url, parse_err);
+    if (!parsed) {
+        return UpdateTransportError{UpdateTransportErrorKind::Network, parse_err};
+    }
+
+    const std::wstring wdest = wide_from_utf8(dest_path);
+    if (wdest.empty()) {
+        return UpdateTransportError{UpdateTransportErrorKind::Other, "invalid destination path"};
+    }
+    {
+        std::error_code ec;
+        std::filesystem::create_directories(std::filesystem::path(wdest).parent_path(), ec);
+    }
+
+    std::wstring ua = wide_from_utf8(user_agent.value_or("Fenxiang"));
+    HINTERNET session = ::WinHttpOpen(ua.c_str(), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                                      WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!session) {
+        return UpdateTransportError{UpdateTransportErrorKind::Network, "WinHttpOpen failed"};
+    }
+    std::wstring whost = wide_from_utf8(parsed->host);
+    HINTERNET conn = ::WinHttpConnect(session, whost.c_str(),
+                                      static_cast<INTERNET_PORT>(parsed->port), 0);
+    if (!conn) {
+        ::WinHttpCloseHandle(session);
+        return UpdateTransportError{UpdateTransportErrorKind::Network, "WinHttpConnect failed"};
+    }
+    std::wstring wpath = wide_from_utf8(parsed->path);
+    HINTERNET req = ::WinHttpOpenRequest(conn, L"GET", wpath.c_str(), nullptr, WINHTTP_NO_REFERER,
+                                         WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                         parsed->secure ? WINHTTP_FLAG_SECURE : 0);
+    if (!req) {
+        ::WinHttpCloseHandle(conn);
+        ::WinHttpCloseHandle(session);
+        return UpdateTransportError{UpdateTransportErrorKind::Network, "WinHttpOpenRequest failed"};
+    }
+
+    ::WinHttpSetTimeouts(req, 10000, 15000, 15000, 60000);
+
+    std::optional<UpdateTransportError> err;
+    bool sent = ::WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
+                                     WINHTTP_NO_REQUEST_DATA, 0, 0, 0) != FALSE;
+    bool received = sent && ::WinHttpReceiveResponse(req, nullptr) != FALSE;
+    if (!received) {
+        err = UpdateTransportError{UpdateTransportErrorKind::Network, "download request failed"};
+    } else {
+        DWORD status = 0;
+        DWORD status_size = sizeof(status);
+        if (::WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                                  WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_size,
+                                  WINHTTP_NO_HEADER_INDEX) &&
+            status != 200) {
+            err = UpdateTransportError{UpdateTransportErrorKind::Status,
+                                       "http status " + std::to_string(status),
+                                       static_cast<uint16_t>(status)};
+        } else {
+            uint64_t total_bytes = 0;
+            wchar_t len_buf[32]{};
+            DWORD len_size = sizeof(len_buf);
+            if (::WinHttpQueryHeaders(req, WINHTTP_QUERY_CONTENT_LENGTH,
+                                      WINHTTP_HEADER_NAME_BY_INDEX, len_buf, &len_size,
+                                      WINHTTP_NO_HEADER_INDEX)) {
+                total_bytes = _wcstoui64(len_buf, nullptr, 10);
+            }
+
+            HANDLE file = ::CreateFileW(wdest.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                                        FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (file == INVALID_HANDLE_VALUE) {
+                err = UpdateTransportError{UpdateTransportErrorKind::Other,
+                                           "failed to create destination file"};
+            } else {
+                std::vector<uint8_t> buf(65536);
+                uint64_t downloaded = 0;
+                for (;;) {
+                    DWORD avail = 0;
+                    if (!::WinHttpQueryDataAvailable(req, &avail)) {
+                        err = UpdateTransportError{UpdateTransportErrorKind::Network,
+                                                   "WinHttpQueryDataAvailable failed"};
+                        break;
+                    }
+                    if (avail == 0) break;
+                    DWORD to_read = std::min<DWORD>(avail, static_cast<DWORD>(buf.size()));
+                    DWORD read_bytes = 0;
+                    if (!::WinHttpReadData(req, buf.data(), to_read, &read_bytes)) {
+                        err = UpdateTransportError{UpdateTransportErrorKind::Network,
+                                                   "WinHttpReadData failed"};
+                        break;
+                    }
+                    if (read_bytes == 0) break;
+                    DWORD written = 0;
+                    if (!::WriteFile(file, buf.data(), read_bytes, &written, nullptr) ||
+                        written != read_bytes) {
+                        err = UpdateTransportError{UpdateTransportErrorKind::Other,
+                                                   "failed to write downloaded bytes"};
+                        break;
+                    }
+                    downloaded += read_bytes;
+                    if (on_progress) {
+                        on_progress(downloaded, total_bytes);
+                    }
+                }
+                ::CloseHandle(file);
+                if (err.has_value()) {
+                    ::DeleteFileW(wdest.c_str());
+                }
+            }
+        }
+    }
+
+    ::WinHttpCloseHandle(req);
+    ::WinHttpCloseHandle(conn);
+    ::WinHttpCloseHandle(session);
+    return err;
 }
 
 }  // namespace fenxiang
