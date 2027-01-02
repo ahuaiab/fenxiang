@@ -75,14 +75,7 @@
     <ClInclude Include="tray.h" />
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="app_backend.cpp" />
-    <ClCompile Include="cli.cpp" />
-    <ClCompile Include="dialogs.cpp" />
     <ClCompile Include="main.cpp" />
-    <ClCompile Include="self_updater.cpp" />
-    <ClCompile Include="shell_send_pipe.cpp" />
-    <ClCompile Include="toast_notifier.cpp" />
-    <ClCompile Include="tray.cpp" />
   </ItemGroup>
   <ItemGroup>
     <Manifest Include="app.manifest" />
@@ -96,6 +89,9 @@
     </Image>
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="..\Fenxiang.App.Core\Fenxiang.App.Core.vcxproj">
+      <Project>{A1B2C3D4-0006-4000-8000-000000000006}</Project>
+    </ProjectReference>
     <ProjectReference Include="..\Fenxiang.Core\Fenxiang.Core.vcxproj">
       <Project>{A1B2C3D4-0001-4000-8000-000000000001}</Project>
     </ProjectReference>
