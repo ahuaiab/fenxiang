@@ -623,7 +623,7 @@ std::vector<TrayMenuItemInfo> build_tray_menu_items(const TrayMenuStatus& status
     items.push_back({"separator", "", "", true, false, false, false, false});
 
     items.push_back({"pick_save_dir", "设置接收目录", "", false, false, false, false, true});
-    items.push_back({"import_key", "导入离线密钥", "", false, false, !status.has_key, false, true});
+    items.push_back({"import_key", "从安装包提取", "", false, false, !status.has_key, false, true});
     std::string update_text = status.update_label;
     if (update_text.empty()) {
         update_text = status.version.empty() ? "检查版本更新" : ("检查更新 " + status.version);
