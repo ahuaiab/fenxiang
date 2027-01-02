@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{A1B2C3D4-0004-4000-8000-000000000004}</ProjectGuid>
+    <RootNamespace>FenxiangRadio</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0.26100.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>StaticLibrary</ConfigurationType>
+    <PlatformToolset>v143</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <LanguageStandard>stdcpp20</LanguageStandard>
+      <ConformanceMode>true</ConformanceMode>
+      <WarningLevel>Level4</WarningLevel>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <AdditionalOptions>/utf-8 /bigobj %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalIncludeDirectories>..\Fenxiang.App\Generated Files;$(ProjectDir)include;..\Fenxiang.Core\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>_UNICODE;UNICODE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClInclude Include="include\fenxiang\radio\adaptive_ble.h" />
+    <ClInclude Include="include\fenxiang\radio\ble_advertiser.h" />
+    <ClInclude Include="include\fenxiang\radio\ble_gatt_client.h" />
+    <ClInclude Include="include\fenxiang\radio\ble_gatt_server.h" />
+    <ClInclude Include="include\fenxiang\radio\ble_scanner.h" />
+    <ClInclude Include="include\fenxiang\radio\bluetooth_adapter.h" />
+    <ClInclude Include="include\fenxiang\radio\error.h" />
+    <ClInclude Include="include\fenxiang\radio\hci_probe.h" />
+    <ClInclude Include="include\fenxiang\radio\intel_hci.h" />
+    <ClInclude Include="include\fenxiang\radio\modem\modem_radio.h" />
+    <ClInclude Include="include\fenxiang\radio\modem\rfcomm_client.h" />
+    <ClInclude Include="include\fenxiang\radio\modem\route_manager.h" />
+    <ClInclude Include="include\fenxiang\radio\modem\wifi_direct_gc.h" />
+    <ClInclude Include="include\fenxiang\radio\modem\wifi_direct_go.h" />
+    <ClInclude Include="include\fenxiang\radio\modem\wlan_low_latency.h" />
+    <ClInclude Include="include\fenxiang\radio\multi_adv_hci.h" />
+    <ClInclude Include="include\fenxiang\radio\network_profile.h" />
+    <ClInclude Include="include\fenxiang\radio\probe.h" />
+    <ClInclude Include="include\fenxiang\radio\wifi_direct.h" />
+    <ClInclude Include="src\modem\modem_radio_internal.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="src\adaptive_ble.cpp" />
+    <ClCompile Include="src\ble_advertiser.cpp" />
+    <ClCompile Include="src\ble_gatt_client.cpp" />
+    <ClCompile Include="src\ble_gatt_server.cpp" />
+    <ClCompile Include="src\ble_scanner.cpp" />
+    <ClCompile Include="src\bluetooth_adapter.cpp" />
+    <ClCompile Include="src\error.cpp" />
+    <ClCompile Include="src\hci_probe.cpp" />
+    <ClCompile Include="src\intel_hci.cpp" />
+    <ClCompile Include="src\modem\modem_radio.cpp" />
+    <ClCompile Include="src\modem\rfcomm_client.cpp" />
+    <ClCompile Include="src\modem\route_manager.cpp" />
+    <ClCompile Include="src\modem\wifi_direct_gc.cpp" />
+    <ClCompile Include="src\modem\wifi_direct_go.cpp" />
+    <ClCompile Include="src\modem\wlan_low_latency.cpp" />
+    <ClCompile Include="src\multi_adv_hci.cpp" />
+    <ClCompile Include="src\network_profile.cpp" />
+    <ClCompile Include="src\probe.cpp" />
+    <ClCompile Include="src\wifi_direct.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Fenxiang.Core\Fenxiang.Core.vcxproj">
+      <Project>{A1B2C3D4-0001-4000-8000-000000000001}</Project>
+    </ProjectReference>
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <ImportGroup Label="ExtensionTargets">
+  </ImportGroup>
+</Project>

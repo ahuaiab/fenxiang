@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{A1B2C3D4-0005-4000-8000-000000000005}</ProjectGuid>
+    <RootNamespace>FenxiangService</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0.26100.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>StaticLibrary</ConfigurationType>
+    <PlatformToolset>v143</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <LanguageStandard>stdcpp20</LanguageStandard>
+      <ConformanceMode>true</ConformanceMode>
+      <WarningLevel>Level4</WarningLevel>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <AdditionalOptions>/utf-8 /bigobj %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalIncludeDirectories>$(ProjectDir)include;..\Fenxiang.Core\include;..\Fenxiang.Radio\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>_UNICODE;UNICODE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClInclude Include="include\fenxiang\service\background_runner.h" />
+    <ClInclude Include="include\fenxiang\service\modem_share_engine.h" />
+    <ClInclude Include="include\fenxiang\service\p2p_gc_probe.h" />
+    <ClInclude Include="include\fenxiang\service\service_common.h" />
+    <ClInclude Include="include\fenxiang\service\service_installer.h" />
+    <ClInclude Include="include\fenxiang\service\share_receive_engine.h" />
+    <ClInclude Include="include\fenxiang\service\share_send_engine.h" />
+    <ClInclude Include="include\fenxiang\service\task_autostart.h" />
+    <ClInclude Include="include\fenxiang\service\user_session_notifier.h" />
+    <ClInclude Include="include\fenxiang\service\windows_service_host.h" />
+    <ClInclude Include="src\modem_share_internal.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="src\background_runner.cpp" />
+    <ClCompile Include="src\modem_share_engine.cpp" />
+    <ClCompile Include="src\modem_share_engine_session.cpp" />
+    <ClCompile Include="src\p2p_gc_probe.cpp" />
+    <ClCompile Include="src\service_common.cpp" />
+    <ClCompile Include="src\service_installer.cpp" />
+    <ClCompile Include="src\share_receive_engine.cpp" />
+    <ClCompile Include="src\share_send_engine.cpp" />
+    <ClCompile Include="src\task_autostart.cpp" />
+    <ClCompile Include="src\user_session_notifier.cpp" />
+    <ClCompile Include="src\windows_service_host.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Fenxiang.Core\Fenxiang.Core.vcxproj">
+      <Project>{A1B2C3D4-0001-4000-8000-000000000001}</Project>
+    </ProjectReference>
+    <ProjectReference Include="..\Fenxiang.Radio\Fenxiang.Radio.vcxproj">
+      <Project>{A1B2C3D4-0004-4000-8000-000000000004}</Project>
+    </ProjectReference>
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <ImportGroup Label="ExtensionTargets">
+  </ImportGroup>
+</Project>

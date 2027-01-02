@@ -1,0 +1,240 @@
+#include "pch.h"
+#include "App.xaml.h"
+#include "MainWindow.xaml.h"
+
+#include "cli.h"
+#include "dialogs.h"
+#include "toast_notifier.h"
+#include "fenxiang/service/service_common.h"
+#include "fenxiang/service/service_installer.h"
+#include "fenxiang/service/user_session_notifier.h"
+
+#include <algorithm>
+#include <atomic>
+#include <thread>
+
+using namespace winrt;
+using namespace Microsoft::UI::Xaml;
+
+namespace
+{
+    std::atomic<bool> g_launchMinimized{ false };
+}
+
+namespace winrt::FenxiangApp::implementation
+{
+    void App::SetLaunchMinimized(bool minimized) noexcept
+    {
+        g_launchMinimized.store(minimized, std::memory_order_release);
+    }
+
+    App::App()
+    {
+        // InitializeComponent is invoked automatically by C++/WinRT after
+        // construction. Do not call it explicitly here.
+    }
+
+    App::~App()
+    {
+        if (m_tray)
+        {
+            m_tray->stop();
+            m_tray.reset();
+        }
+        if (m_shellPipe)
+        {
+            m_shellPipe->dispose();
+            m_shellPipe.reset();
+        }
+        if (m_backend)
+        {
+            m_backend->stop_engine();
+            m_backend.reset();
+        }
+    }
+
+    void App::ShowOrActivateSettingsWindow()
+    {
+        if (!m_dispatcher)
+        {
+            return;
+        }
+        m_dispatcher.TryEnqueue([this]()
+        {
+            if (m_mainWindow)
+            {
+                m_mainWindow->ShowAndActivate();
+            }
+        });
+    }
+
+    void App::ShutdownApp()
+    {
+        if (!m_dispatcher)
+        {
+            return;
+        }
+        m_dispatcher.TryEnqueue([this]()
+        {
+            if (m_tray)
+            {
+                m_tray->stop();
+                m_tray.reset();
+            }
+            if (m_shellPipe)
+            {
+                m_shellPipe->dispose();
+                m_shellPipe.reset();
+            }
+            if (m_backend)
+            {
+                m_backend->stop_engine();
+            }
+            if (m_mainWindow)
+            {
+                m_mainWindow->AllowCloseAndClose();
+                m_mainWindow = nullptr;
+            }
+            this->Exit();
+        });
+    }
+
+    void App::OnLaunched(LaunchActivatedEventArgs const&)
+    {
+        m_dispatcher = winrt::Microsoft::UI::Dispatching::DispatcherQueue::GetForCurrentThread();
+
+        // Register in-process toast notifier so BackgroundRunner notifications
+        // render natively without spawning a helper process.
+        fenxiang::service::UserSessionNotifier::set_in_process_handler(
+            [](const std::string& title, const std::string& body,
+               const std::optional<std::string>& open_dir, bool persistent) -> bool
+            {
+                return fenxiang::app::NativeToastNotifier::try_show(title, body, open_dir, persistent);
+            });
+
+        m_backend = std::make_shared<fenxiang::app::AppBackend>();
+        m_backend->ensure_shell_context_menu();
+
+        // Start embedded unified BackgroundRunner if the Windows Service is not running.
+        if (fenxiang::service::ServiceInstaller::query_state() !=
+            fenxiang::service::ServiceState::Running)
+        {
+            (void)m_backend->start_engine();
+        }
+
+        // Start Explorer context-menu shell-send loopback pipe.
+        try
+        {
+            auto backend = m_backend;
+            m_shellPipe = std::make_unique<fenxiang::app::ShellSendIpcServer>(
+                [backend](std::vector<std::string> paths)
+                {
+                    if (backend && !paths.empty())
+                    {
+                        (void)backend->enqueue_send(paths);
+                    }
+                });
+        }
+        catch (...)
+        {
+            // Best-effort shell-send listener.
+        }
+
+        // Create settings window bound to AppBackend.
+        m_mainWindow = winrt::make_self<MainWindow>();
+        m_mainWindow->AttachBackend(m_backend);
+
+        // Start system tray icon.
+        fenxiang::app::TrayCallbacks cb;
+        cb.on_open_settings = [this]()
+        {
+            ShowOrActivateSettingsWindow();
+        };
+        cb.on_send_files = [backend = m_backend]()
+        {
+            std::thread([backend]()
+            {
+                auto files = fenxiang::app::pick_files();
+                if (!files.empty() && backend)
+                {
+                    (void)backend->enqueue_send(files);
+                }
+            }).detach();
+        };
+        cb.on_modem_action = [this, backend = m_backend]()
+        {
+            if (!backend) return;
+            auto st = backend->get_status();
+            auto action = fenxiang::app::modem_menu_action(st.modem.state, st.modem.bound);
+            if (action == fenxiang::app::ModemMenuAction::Bind)
+            {
+                ShowOrActivateSettingsWindow();
+                return;
+            }
+            std::thread([backend, action]()
+            {
+                if (action == fenxiang::app::ModemMenuAction::Disconnect)
+                {
+                    (void)backend->modem_disconnect();
+                }
+                else
+                {
+                    (void)backend->modem_connect();
+                }
+            }).detach();
+        };
+        cb.on_exit = [this]()
+        {
+            ShutdownApp();
+        };
+        cb.query_modem_state = [backend = m_backend]() -> std::pair<std::string, bool>
+        {
+            if (!backend) return { "idle", false };
+            auto st = backend->get_status();
+            return { st.modem.state, st.modem.bound };
+        };
+
+        m_tray = std::make_unique<fenxiang::app::TrayHost>(std::move(cb));
+        m_tray->start();
+
+        if (!g_launchMinimized.load(std::memory_order_acquire))
+        {
+            m_mainWindow->Activate();
+        }
+    }
+}
+
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
+{
+    const auto args = fenxiang::app::get_process_cli_args();
+    fenxiang::service::startup_log_write("main_start");
+
+    // 1. Headless CLI / Service / Probe commands execute without initializing WinUI 3.
+    if (fenxiang::app::is_headless_cli_invocation(args))
+    {
+        return fenxiang::app::run_headless_cli(args);
+    }
+
+    // 2. GUI mode single-instance enforcement.
+    auto singleInstance = fenxiang::app::SingleInstanceGuard::try_acquire();
+    if (!singleInstance.has_value())
+    {
+        (void)fenxiang::app::try_activate_existing_instance();
+        return 0;
+    }
+
+    const bool minimized = std::any_of(args.begin(), args.end(), [](const std::string& a)
+    {
+        return a == "--minimized";
+    });
+    winrt::FenxiangApp::implementation::App::SetLaunchMinimized(minimized);
+
+    winrt::init_apartment(winrt::apartment_type::single_threaded);
+    ::winrt::Microsoft::UI::Xaml::Application::Start(
+        [](auto&&)
+        {
+            ::winrt::make<::winrt::FenxiangApp::implementation::App>();
+        });
+
+    return 0;
+}

@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{A1B2C3D4-0002-4000-8000-000000000002}</ProjectGuid>
+    <RootNamespace>FenxiangTests</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0.26100.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <PlatformToolset>v143</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <LanguageStandard>stdcpp20</LanguageStandard>
+      <ConformanceMode>true</ConformanceMode>
+      <WarningLevel>Level4</WarningLevel>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <AdditionalOptions>/utf-8 /bigobj %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalIncludeDirectories>..\Fenxiang.App\Generated Files;$(ProjectDir)..\Fenxiang.Core\include;..\Fenxiang.Radio\include;..\Fenxiang.Service\include;..\Fenxiang.App;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>_UNICODE;UNICODE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <Link>
+      <SubSystem>Console</SubSystem>
+      <AdditionalDependencies>bcrypt.lib;crypt32.lib;winhttp.lib;advapi32.lib;ws2_32.lib;iphlpapi.lib;windowsapp.lib;wlanapi.lib;bthprops.lib;setupapi.lib;ole32.lib;oleaut32.lib;wtsapi32.lib;userenv.lib;shell32.lib;taskschd.lib;comdlg32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="src\main.cpp" />
+    <ClCompile Include="..\Fenxiang.App\app_backend.cpp" />
+    <ClCompile Include="..\Fenxiang.App\cli.cpp" />
+    <ClCompile Include="..\Fenxiang.App\dialogs.cpp" />
+    <ClCompile Include="..\Fenxiang.App\shell_send_pipe.cpp" />
+    <ClCompile Include="..\Fenxiang.App\toast_notifier.cpp" />
+    <ClCompile Include="..\Fenxiang.App\tray.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Fenxiang.Core\Fenxiang.Core.vcxproj">
+      <Project>{A1B2C3D4-0001-4000-8000-000000000001}</Project>
+    </ProjectReference>
+    <ProjectReference Include="..\Fenxiang.Radio\Fenxiang.Radio.vcxproj">
+      <Project>{A1B2C3D4-0004-4000-8000-000000000004}</Project>
+    </ProjectReference>
+    <ProjectReference Include="..\Fenxiang.Service\Fenxiang.Service.vcxproj">
+      <Project>{A1B2C3D4-0005-4000-8000-000000000005}</Project>
+    </ProjectReference>
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <ImportGroup Label="ExtensionTargets">
+  </ImportGroup>
+</Project>

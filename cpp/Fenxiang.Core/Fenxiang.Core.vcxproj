@@ -1,0 +1,105 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{A1B2C3D4-0001-4000-8000-000000000001}</ProjectGuid>
+    <RootNamespace>fenxiang</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0.26100.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>StaticLibrary</ConfigurationType>
+    <PlatformToolset>v143</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <LanguageStandard>stdcpp20</LanguageStandard>
+      <ConformanceMode>true</ConformanceMode>
+      <WarningLevel>Level4</WarningLevel>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalIncludeDirectories>$(ProjectDir)include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>_UNICODE;UNICODE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClInclude Include="include\fenxiang\auth.h" />
+    <ClInclude Include="include\fenxiang\config.h" />
+    <ClInclude Include="include\fenxiang\identity.h" />
+    <ClInclude Include="include\fenxiang\ipc.h" />
+    <ClInclude Include="include\fenxiang\startup.h" />
+    <ClInclude Include="include\fenxiang\update.h" />
+    <ClInclude Include="include\fenxiang\protocol\ble_adv.h" />
+    <ClInclude Include="include\fenxiang\protocol\ccmp.h" />
+    <ClInclude Include="include\fenxiang\protocol\control_crypto.h" />
+    <ClInclude Include="include\fenxiang\protocol\dfile.h" />
+    <ClInclude Include="include\fenxiang\protocol\dtcp.h" />
+    <ClInclude Include="include\fenxiang\protocol\error.h" />
+    <ClInclude Include="include\fenxiang\protocol\handshake.h" />
+    <ClInclude Include="include\fenxiang\protocol\p2p_codec.h" />
+    <ClInclude Include="include\fenxiang\protocol\rsa_codec.h" />
+    <ClInclude Include="include\fenxiang\protocol\socket_exchange.h" />
+    <ClInclude Include="include\fenxiang\modem\dmodem_protocol.h" />
+    <ClInclude Include="include\fenxiang\modem\error.h" />
+    <ClInclude Include="include\fenxiang\modem\modem_crypto.h" />
+    <ClInclude Include="include\fenxiang\modem\softbus_modem_framing.h" />
+    <ClInclude Include="include\fenxiang\modem\trust_store.h" />
+    <ClInclude Include="include\fenxiang\lan\coap_discovery_codec.h" />
+    <ClInclude Include="include\fenxiang\lan\discovery_service.h" />
+    <ClInclude Include="include\fenxiang\lan\error.h" />
+    <ClInclude Include="include\fenxiang\lan\softbus_frame_codec.h" />
+    <ClInclude Include="include\fenxiang\lan\subnet_enumerator.h" />
+    <ClInclude Include="include\fenxiang\starriver\error.h" />
+    <ClInclude Include="include\fenxiang\starriver\network_filter.h" />
+    <ClInclude Include="include\fenxiang\starriver\starriver_crypto.h" />
+    <ClInclude Include="include\fenxiang\starriver\starriver_discovery.h" />
+    <ClInclude Include="include\fenxiang\starriver\starriver_engine.h" />
+    <ClInclude Include="src\starriver\starriver_engine_internal.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="src\auth.cpp" />
+    <ClCompile Include="src\config.cpp" />
+    <ClCompile Include="src\identity.cpp" />
+    <ClCompile Include="src\ipc.cpp" />
+    <ClCompile Include="src\startup.cpp" />
+    <ClCompile Include="src\update.cpp" />
+    <ClCompile Include="src\protocol\ble_adv.cpp" />
+    <ClCompile Include="src\protocol\ccmp.cpp" />
+    <ClCompile Include="src\protocol\control_crypto.cpp" />
+    <ClCompile Include="src\protocol\dfile.cpp" />
+    <ClCompile Include="src\protocol\dfile_transport.cpp" />
+    <ClCompile Include="src\protocol\dtcp.cpp" />
+    <ClCompile Include="src\protocol\dtcp_transport.cpp" />
+    <ClCompile Include="src\protocol\handshake.cpp" />
+    <ClCompile Include="src\protocol\p2p_codec.cpp" />
+    <ClCompile Include="src\protocol\rsa_codec.cpp" />
+    <ClCompile Include="src\protocol\socket_exchange.cpp" />
+    <ClCompile Include="src\modem\dmodem_protocol.cpp" />
+    <ClCompile Include="src\modem\modem_crypto.cpp" />
+    <ClCompile Include="src\modem\softbus_modem_framing.cpp" />
+    <ClCompile Include="src\modem\trust_store.cpp" />
+    <ClCompile Include="src\lan\coap_discovery_codec.cpp" />
+    <ClCompile Include="src\lan\discovery_service.cpp" />
+    <ClCompile Include="src\lan\softbus_frame_codec.cpp" />
+    <ClCompile Include="src\lan\subnet_enumerator.cpp" />
+    <ClCompile Include="src\starriver\network_filter.cpp" />
+    <ClCompile Include="src\starriver\starriver_crypto.cpp" />
+    <ClCompile Include="src\starriver\starriver_discovery.cpp" />
+    <ClCompile Include="src\starriver\starriver_engine.cpp" />
+    <ClCompile Include="src\starriver\starriver_engine_wire.cpp" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <ImportGroup Label="ExtensionTargets">
+  </ImportGroup>
+</Project>

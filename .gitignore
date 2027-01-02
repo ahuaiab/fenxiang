@@ -29,3 +29,27 @@ service.log
 Thumbs.db
 Desktop.ini
 .DS_Store
+
+# C++ / MSBuild / WinUI 3 build outputs
+cpp/.out/
+cpp/**/x64/
+cpp/**/Win32/
+cpp/**/ARM64/
+cpp/**/Generated Files/
+cpp/**/Debug/
+cpp/**/Release/
+cpp/packages/
+*.obj
+*.pdb
+*.ipdb
+*.iobj
+*.ilk
+*.tlog
+*.lastbuildstate
+*.recipe
+*.winmd
+*.pri
+*.xbf
+*.res
+*.exp
+*.lib
