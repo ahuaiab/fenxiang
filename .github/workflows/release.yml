@@ -43,6 +43,14 @@ jobs:
       - name: Setup MSBuild
         uses: microsoft/setup-msbuild@v2
 
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.USERPROFILE }}\.nuget\packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.vcxproj') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-
+
       - name: Build solution (Release|x64)
         run: msbuild Fenxiang.sln /m /restore /p:Configuration=Release /p:Platform=x64 /v:minimal
 
