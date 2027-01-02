@@ -12,6 +12,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
+#include <string>
 #include <thread>
 
 using namespace winrt;
@@ -20,6 +22,81 @@ using namespace Microsoft::UI::Xaml;
 namespace
 {
     std::atomic<bool> g_launchMinimized{ false };
+
+    std::string current_exe_utf8()
+    {
+        std::wstring buf(MAX_PATH, L'\0');
+        for (;;)
+        {
+            const DWORD len = ::GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+            if (len == 0)
+            {
+                return {};
+            }
+            if (len < buf.size())
+            {
+                buf.resize(len);
+                break;
+            }
+            buf.resize(buf.size() * 2);
+        }
+        const int n = ::WideCharToMultiByte(CP_UTF8, 0, buf.data(), static_cast<int>(buf.size()),
+                                            nullptr, 0, nullptr, nullptr);
+        if (n <= 0)
+        {
+            return {};
+        }
+        std::string out(static_cast<std::size_t>(n), '\0');
+        ::WideCharToMultiByte(CP_UTF8, 0, buf.data(), static_cast<int>(buf.size()), out.data(), n,
+                              nullptr, nullptr);
+        return out;
+    }
+
+    bool same_exe_path(const std::string& a, const std::string& b)
+    {
+        if (a.size() != b.size())
+        {
+            return false;
+        }
+        for (std::size_t i = 0; i < a.size(); ++i)
+        {
+            char ca = a[i];
+            char cb = b[i];
+            if (ca == '/') ca = '\\';
+            if (cb == '/') cb = '\\';
+            if (std::tolower(static_cast<unsigned char>(ca)) !=
+                std::tolower(static_cast<unsigned char>(cb)))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // True when FenxiangService is registered against a different executable
+    // than the one we are running from: either an older version installed in
+    // another folder (user unzipped an update next to it), or a stale path.
+    bool service_points_to_other_exe()
+    {
+        try
+        {
+            const auto svc_exe = fenxiang::service::ServiceInstaller::query_binary_path();
+            if (!svc_exe.has_value() || svc_exe->empty())
+            {
+                return false;
+            }
+            const std::string self = current_exe_utf8();
+            if (self.empty())
+            {
+                return false;
+            }
+            return !same_exe_path(*svc_exe, self);
+        }
+        catch (...)
+        {
+            return false;
+        }
+    }
 }
 
 namespace winrt::FenxiangApp::implementation
@@ -131,6 +208,14 @@ namespace winrt::FenxiangApp::implementation
                 // was replaced on disk) may be unreachable over its IPC pipe.
                 const auto probe = m_backend->get_status();
                 serviceUsable = probe.service_connected;
+
+                // The user unzipped an update into a new folder and launched it
+                // while the old service was still running: re-point the service
+                // to this binary so the update actually takes effect.
+                if (serviceUsable && service_points_to_other_exe())
+                {
+                    serviceUsable = false;
+                }
             }
             if (!serviceUsable)
             {

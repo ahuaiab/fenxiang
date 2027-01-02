@@ -114,19 +114,20 @@
                                TextWrapping="Wrap" VerticalAlignment="Center"
                                Foreground="{ThemeResource ServiceBannerForegroundBrush}"
                                AutomationProperties.AutomationId="ServiceBannerText" />
-                    <Button x:Name="ServiceRetryButton" Grid.Column="1" Content="重试安装"
+                    <Button x:Name="ServiceRetryButton" Grid.Column="1" Content="安装服务"
                             Style="{StaticResource Win10ButtonStyle}" VerticalAlignment="Center"
                             Click="OnRetryInstallServiceClick"
-                            AutomationProperties.Name="重试安装后台服务"
+                            AutomationProperties.Name="安装后台服务"
                             AutomationProperties.AutomationId="RetryInstallServiceButton" />
                 </Grid>
             </Border>
 
-            <!-- 通信共享与开机自启同行两列 -->
-            <Grid ColumnSpacing="20">
+            <!-- 通信共享 / 开机自启 / 后台服务 同一行 -->
+            <Grid ColumnSpacing="16">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
@@ -175,8 +176,15 @@
                                   AutomationProperties.Name="开机自启" AutomationProperties.AutomationId="AutoStartToggle" />
                 </Grid>
 
+                <!-- 右列：后台服务（安装 / 卸载） -->
+                <Button x:Name="ServiceToggleButton" Grid.Row="0" Grid.Column="2" Content="安装服务"
+                        Style="{StaticResource Win10ButtonStyle}" VerticalAlignment="Center"
+                        Click="OnServiceToggleClick"
+                        AutomationProperties.Name="安装或卸载后台服务"
+                        AutomationProperties.AutomationId="ServiceToggleButton" />
+
                 <!-- 折叠态：6 位连接码输入行 -->
-                <StackPanel x:Name="ConnectionCodePanel" Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="2"
+                <StackPanel x:Name="ConnectionCodePanel" Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="3"
                             Visibility="Collapsed">
                     <Border Height="1" Background="{ThemeResource Win10DividerBrush}" Margin="0,14,0,12" />
                     <Grid ColumnSpacing="8" VerticalAlignment="Center">
@@ -218,7 +226,7 @@
                                 VerticalAlignment="Center" Background="Transparent" BorderThickness="0"
                                 ToolTipService.ToolTip="点击检查新版本"
                                 AutomationProperties.Name="检查新版本" AutomationProperties.AutomationId="CheckVersionButton">
-                            <TextBlock Text="v0.6.2" FontSize="13"
+                            <TextBlock x:Name="VersionText" Text="v0.6.3" FontSize="13"
                                        Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
                         </Button>
                     </StackPanel>

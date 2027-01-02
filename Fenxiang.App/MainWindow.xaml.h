@@ -45,12 +45,17 @@ namespace winrt::FenxiangApp::implementation
                                   winrt::Microsoft::UI::Xaml::Input::PointerRoutedEventArgs const& e);
         void OnRetryInstallServiceClick(winrt::Windows::Foundation::IInspectable const& sender,
                                         winrt::Microsoft::UI::Xaml::RoutedEventArgs const& e);
+        void OnServiceToggleClick(winrt::Windows::Foundation::IInspectable const& sender,
+                                  winrt::Microsoft::UI::Xaml::RoutedEventArgs const& e);
         void OnServiceBannerSizeChanged(winrt::Windows::Foundation::IInspectable const& sender,
                                         winrt::Microsoft::UI::Xaml::SizeChangedEventArgs const& e);
 
     private:
         void PopulateUiFromConfig();
         void ApplyServiceBanner();
+        void BeginInstallService();
+        void BeginUninstallService();
+        void RefreshServiceToggle();
         void UpdateSaveDirTooltip();
         void PersistConfig();
         void NotifyUser(std::string const& title, std::string const& body);
@@ -71,7 +76,8 @@ namespace winrt::FenxiangApp::implementation
         std::string m_serviceBannerMessage;
         double m_serviceBannerHeight = 0.0;
         bool m_rootLoaded = false;
-        bool m_retryingServiceInstall = false;
+        bool m_serviceOpInProgress = false;
+        int m_serviceToggleState = -1;
 
         winrt::Microsoft::UI::Xaml::DispatcherTimer m_pollTimer{ nullptr };
     };

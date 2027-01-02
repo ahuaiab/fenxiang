@@ -127,7 +127,7 @@ AttemptResult run_installer_direct(const std::string& exe_utf8) {
     }
 }
 
-AttemptResult run_installer_via_uac(const std::wstring& exe) {
+AttemptResult run_helper_via_uac(const std::wstring& exe, const wchar_t* parameters) {
     std::wstring working_dir;
     const auto slash = exe.find_last_of(L'\\');
     if (slash != std::wstring::npos) working_dir = exe.substr(0, slash);
@@ -137,7 +137,7 @@ AttemptResult run_installer_via_uac(const std::wstring& exe) {
     sei.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
     sei.lpVerb = L"runas";
     sei.lpFile = exe.c_str();
-    sei.lpParameters = L"--install-service";
+    sei.lpParameters = parameters;
     sei.lpDirectory = working_dir.empty() ? nullptr : working_dir.c_str();
     sei.nShow = SW_HIDE;
 
@@ -159,11 +159,11 @@ AttemptResult run_installer_via_uac(const std::wstring& exe) {
     ::CloseHandle(sei.hProcess);
 
     if (wait == WAIT_TIMEOUT) {
-        return {AttemptResult::Kind::Failed, "elevated installer timed out"};
+        return {AttemptResult::Kind::Failed, "elevated helper timed out"};
     }
     if (!got_exit_code || exit_code != 0) {
         return {AttemptResult::Kind::Failed,
-                "elevated installer exited with code " + std::to_string(exit_code)};
+                "elevated helper exited with code " + std::to_string(exit_code)};
     }
     return {AttemptResult::Kind::Ok, {}};
 }
@@ -215,7 +215,7 @@ ServiceBootstrapOutcome ensure_background_service(const std::string& data_dir, b
     if (is_process_elevated()) {
         attempt = run_installer_direct(wide_to_utf8(exe));
     } else {
-        attempt = run_installer_via_uac(exe);
+        attempt = run_helper_via_uac(exe, L"--install-service");
     }
 
     if (attempt.kind == AttemptResult::Kind::Declined) {
@@ -239,15 +239,76 @@ ServiceBootstrapOutcome ensure_background_service(const std::string& data_dir, b
     return {ServiceBootstrapResult::Installed, {}};
 }
 
+ServiceUninstallOutcome uninstall_background_service(const std::string& data_dir) {
+    using fenxiang::service::ServiceInstaller;
+    using fenxiang::service::ServiceState;
+
+    CoInitScope com;
+
+    ServiceState state = ServiceState::NotInstalled;
+    try {
+        state = ServiceInstaller::query_state();
+    } catch (const std::exception& ex) {
+        return {false, false, ex.what()};
+    }
+
+    if (state != ServiceState::NotInstalled) {
+        const std::wstring exe = current_exe_path();
+        if (exe.empty()) {
+            return {false, false, "unable to resolve executable path"};
+        }
+
+        fenxiang::service::startup_log_write("service_uninstall_attempt");
+        AttemptResult attempt;
+        if (is_process_elevated()) {
+            try {
+                ServiceInstaller::stop_and_uninstall();
+                attempt.kind = AttemptResult::Kind::Ok;
+            } catch (const std::exception& ex) {
+                attempt = {AttemptResult::Kind::Failed, ex.what()};
+            }
+        } else {
+            attempt = run_helper_via_uac(exe, L"--uninstall-service");
+        }
+
+        if (attempt.kind == AttemptResult::Kind::Declined) {
+            fenxiang::service::startup_log_write("service_uninstall_declined");
+            return {false, true, attempt.detail};
+        }
+        if (attempt.kind == AttemptResult::Kind::Failed) {
+            fenxiang::service::startup_log_write("service_uninstall_failed");
+            return {false, false, attempt.detail};
+        }
+
+        // The helper exit code alone is not proof: verify the SCM entry is gone.
+        try {
+            state = ServiceInstaller::query_state();
+        } catch (...) {
+            state = ServiceState::NotInstalled;
+        }
+        if (state != ServiceState::NotInstalled) {
+            fenxiang::service::startup_log_write("service_uninstall_incomplete");
+            return {false, false, "service registration still present after uninstall"};
+        }
+    }
+
+    // The user asked for the service to be gone: do not prompt for admin rights
+    // on the next launch. Re-installing from the settings window uses force=true
+    // and ignores this marker.
+    write_marker(marker_path(data_dir), "uninstalled");
+    fenxiang::service::startup_log_write("service_uninstalled");
+    return {true, false, {}};
+}
+
 std::string service_bootstrap_banner(const ServiceBootstrapOutcome& outcome) {
     switch (outcome.result) {
     case ServiceBootstrapResult::Declined:
-        return "后台服务未就绪（未授予管理员权限或被拒绝访问），蓝牙发现、通信共享和防火墙规则不可用；"
-               "点击「重试安装」并允许管理员权限可恢复全部功能。";
+        return "后台服务未就绪：蓝牙发现、通信共享和防火墙规则不可用；"
+               "点击「安装服务」并允许管理员权限可恢复全部功能。";
     case ServiceBootstrapResult::Failed: {
         std::string detail = outcome.detail;
         if (detail.size() > 80) detail.resize(80);
-        return "后台服务安装失败（" + detail + "），功能受限；可点击「重试安装」重试。";
+        return "后台服务安装失败（" + detail + "），功能受限；可点击「安装服务」重试。";
     }
     default:
         return {};

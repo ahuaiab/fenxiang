@@ -28,6 +28,18 @@ struct ServiceBootstrapOutcome {
 // marked Running (e.g. an older/stale service instance) or was declined before.
 ServiceBootstrapOutcome ensure_background_service(const std::string& data_dir, bool force);
 
+struct ServiceUninstallOutcome {
+    bool ok = false;
+    bool declined = false;  // user cancelled the UAC prompt
+    std::string detail;
+};
+
+// Stops and removes `FenxiangService` (elevating through a UAC prompt when the
+// process is not already elevated) and deletes its firewall rules. On success
+// the auto-install marker is written so the next launch does not silently
+// prompt for administrator rights again; the user can re-install on demand.
+ServiceUninstallOutcome uninstall_background_service(const std::string& data_dir);
+
 // Banner text shown in the settings window when the app had to fall back to the
 // embedded runner. Empty when no banner is needed.
 std::string service_bootstrap_banner(const ServiceBootstrapOutcome& outcome);

@@ -11,6 +11,7 @@
 
 #include "toast_notifier.h"
 #include "service_bootstrap.h"
+#include "dialogs.h"
 #include "fenxiang/auth.h"
 #include "fenxiang/service/service_installer.h"
 #include "fenxiang/startup.h"
@@ -63,6 +64,40 @@ namespace
             }
         }
         return winrt::Microsoft::UI::Xaml::Media::SolidColorBrush(fallback);
+    }
+
+    enum class ServiceUiState
+    {
+        Unknown = 0,
+        NotInstalled = 1,
+        Stopped = 2,
+        Running = 3,
+    };
+
+    // Reads the SCM state of FenxiangService without requiring administrator
+    // rights. Any failure maps to Unknown so the button stays usable.
+    ServiceUiState QueryServiceUiState()
+    {
+        try
+        {
+            switch (fenxiang::service::ServiceInstaller::query_state())
+            {
+            case fenxiang::service::ServiceState::NotInstalled:
+                return ServiceUiState::NotInstalled;
+            case fenxiang::service::ServiceState::Stopped:
+            case fenxiang::service::ServiceState::StopPending:
+                return ServiceUiState::Stopped;
+            case fenxiang::service::ServiceState::Running:
+            case fenxiang::service::ServiceState::StartPending:
+                return ServiceUiState::Running;
+            default:
+                return ServiceUiState::Unknown;
+            }
+        }
+        catch (...)
+        {
+            return ServiceUiState::Unknown;
+        }
     }
 
     bool ShowWin10ConfirmDialog(HWND owner,
@@ -263,11 +298,96 @@ namespace winrt::FenxiangApp::implementation
     void MainWindow::OnRetryInstallServiceClick(winrt::Windows::Foundation::IInspectable const&,
                                                 winrt::Microsoft::UI::Xaml::RoutedEventArgs const&)
     {
-        if (m_retryingServiceInstall)
+        BeginInstallService();
+    }
+
+    void MainWindow::OnServiceToggleClick(winrt::Windows::Foundation::IInspectable const&,
+                                          winrt::Microsoft::UI::Xaml::RoutedEventArgs const&)
+    {
+        if (m_serviceOpInProgress)
         {
             return;
         }
-        m_retryingServiceInstall = true;
+        if (QueryServiceUiState() == ServiceUiState::Running)
+        {
+            BeginUninstallService();
+        }
+        else
+        {
+            BeginInstallService();
+        }
+    }
+
+    void MainWindow::RefreshServiceToggle()
+    {
+        if (!m_rootLoaded)
+        {
+            return;
+        }
+        try
+        {
+            if (m_serviceOpInProgress)
+            {
+                ServiceToggleButton().IsEnabled(false);
+                return;
+            }
+            const auto state = QueryServiceUiState();
+            const int stateKey = static_cast<int>(state);
+            ServiceToggleButton().IsEnabled(true);
+            if (m_serviceToggleState == stateKey)
+            {
+                return;
+            }
+            m_serviceToggleState = stateKey;
+
+            winrt::hstring caption;
+            winrt::hstring tip;
+            winrt::hstring automationName;
+            switch (state)
+            {
+            case ServiceUiState::Running:
+                caption = L"卸载服务";
+                tip = L"后台服务运行中（LocalSystem），蓝牙发现、通信共享和防火墙规则正常。"
+                      L"点击会停止并删除该服务；卸载后这些功能不可用，只保留同局域网直连。";
+                automationName = L"卸载后台服务";
+                break;
+            case ServiceUiState::Stopped:
+                caption = L"安装服务";
+                tip = L"后台服务已安装但没有运行（或仍指向旧版本的 Fenxiang）。"
+                      L"点击会重新注册并启动它，需要管理员权限。";
+                automationName = L"安装后台服务";
+                break;
+            case ServiceUiState::NotInstalled:
+                caption = L"安装服务";
+                tip = L"后台服务未安装：蓝牙发现、通信共享和防火墙规则不可用。"
+                      L"点击安装，在弹出的 UAC 提示中点「是」。";
+                automationName = L"安装后台服务";
+                break;
+            default:
+                caption = L"安装服务";
+                tip = L"无法读取后台服务状态。点击尝试安装，需要管理员权限。";
+                automationName = L"安装后台服务";
+                break;
+            }
+            ServiceToggleButton().Content(winrt::box_value(caption));
+            winrt::Microsoft::UI::Xaml::Controls::ToolTipService::SetToolTip(
+                ServiceToggleButton(), winrt::box_value(tip));
+            winrt::Microsoft::UI::Xaml::Automation::AutomationProperties::SetName(
+                ServiceToggleButton(), automationName);
+        }
+        catch (...)
+        {
+        }
+    }
+
+    void MainWindow::BeginInstallService()
+    {
+        if (m_serviceOpInProgress)
+        {
+            return;
+        }
+        m_serviceOpInProgress = true;
+        m_serviceToggleState = -1;
 
         // Stop the embedded runner before the elevated install starts the
         // service so both never hold the same ports/devices at once.
@@ -278,13 +398,14 @@ namespace winrt::FenxiangApp::implementation
 
         try
         {
+            ServiceToggleButton().IsEnabled(false);
+            ServiceToggleButton().Content(winrt::box_value(winrt::hstring(L"正在安装…")));
             ServiceRetryButton().IsEnabled(false);
-            ServiceBannerText().Text(L"正在请求管理员权限并安装后台服务，请在弹出的提示中点击「是」…");
         }
         catch (...)
         {
         }
-        ResizeWindowForLayout(false);
+        SetServiceBanner("正在请求管理员权限并安装后台服务，请在弹出的提示中点击「是」…");
 
         const std::string data_dir = m_backend ? m_backend->data_dir() : std::string();
         std::thread([weak = get_weak(), data_dir]()
@@ -299,7 +420,7 @@ namespace winrt::FenxiangApp::implementation
                     {
                         return;
                     }
-                    self->m_retryingServiceInstall = false;
+                    self->m_serviceOpInProgress = false;
                     try
                     {
                         self->ServiceRetryButton().IsEnabled(true);
@@ -317,22 +438,94 @@ namespace winrt::FenxiangApp::implementation
                     }
                     else
                     {
-                        bool serviceRunning = false;
-                        try
-                        {
-                            serviceRunning =
-                                fenxiang::service::ServiceInstaller::query_state() ==
-                                fenxiang::service::ServiceState::Running;
-                        }
-                        catch (...)
-                        {
-                        }
+                        const bool serviceRunning =
+                            QueryServiceUiState() == ServiceUiState::Running;
                         if (!serviceRunning && self->m_backend)
                         {
                             (void)self->m_backend->start_engine();
                         }
                         self->SetServiceBanner(fenxiang::app::service_bootstrap_banner(outcome));
                     }
+                    self->RefreshServiceToggle();
+                    self->RefreshBackendStatusAsync();
+                });
+            }
+        }).detach();
+    }
+
+    void MainWindow::BeginUninstallService()
+    {
+        if (m_serviceOpInProgress)
+        {
+            return;
+        }
+        if (!ShowWin10ConfirmDialog(
+                GetHwnd(),
+                L"卸载后台服务",
+                L"确定要卸载 Fenxiang 后台服务吗？",
+                L"将停止并删除 FenxiangService，同时移除它为 5684 端口添加的防火墙规则。"
+                L"卸载后蓝牙发现、通信共享和防火墙自动放行不可用，只保留同局域网直连通道；"
+                L"随时可以点「安装服务」重新安装。",
+                L"卸载服务",
+                L"取消",
+                TD_WARNING_ICON))
+        {
+            return;
+        }
+
+        m_serviceOpInProgress = true;
+        m_serviceToggleState = -1;
+        try
+        {
+            ServiceToggleButton().IsEnabled(false);
+            ServiceToggleButton().Content(winrt::box_value(winrt::hstring(L"正在卸载…")));
+        }
+        catch (...)
+        {
+        }
+
+        const std::string data_dir = m_backend ? m_backend->data_dir() : std::string();
+        std::thread([weak = get_weak(), data_dir]()
+        {
+            auto outcome = fenxiang::app::uninstall_background_service(data_dir);
+            if (auto self = weak.get())
+            {
+                self->DispatcherQueue().TryEnqueue([weak, outcome]()
+                {
+                    auto self = weak.get();
+                    if (!self)
+                    {
+                        return;
+                    }
+                    self->m_serviceOpInProgress = false;
+                    if (outcome.ok)
+                    {
+                        // The service is gone: resume the in-process runner so
+                        // LAN transfers keep working in degraded mode.
+                        if (self->m_backend)
+                        {
+                            (void)self->m_backend->start_engine();
+                        }
+                        self->SetServiceBanner(
+                            "已卸载后台服务：蓝牙发现、通信共享和防火墙规则不可用，仅保留同局域网直连通道；"
+                            "点击「安装服务」可随时重新安装。");
+                        self->NotifyUser("Fenxiang 后台服务", "后台服务已卸载。");
+                    }
+                    else if (outcome.declined)
+                    {
+                        self->SetServiceBanner("未授予管理员权限，后台服务没有被卸载，仍在运行。");
+                    }
+                    else
+                    {
+                        std::string detail = outcome.detail;
+                        if (detail.size() > 80)
+                        {
+                            detail.resize(80);
+                        }
+                        self->SetServiceBanner("卸载后台服务失败（" + detail +
+                                               "）；可再次点击「卸载服务」重试。");
+                    }
+                    self->RefreshServiceToggle();
                     self->RefreshBackendStatusAsync();
                 });
             }
@@ -408,6 +601,7 @@ namespace winrt::FenxiangApp::implementation
         m_loading = true;
         m_config.device_name = fenxiang::AppConfig::default_device_name();
         UpdateSaveDirTooltip();
+        VersionText().Text(Utf8ToHstring(std::string("v") + fenxiang::app::APP_VERSION_STRING));
         AutoStartToggle().IsOn(m_config.auto_start);
         m_loading = false;
     }
@@ -561,6 +755,8 @@ namespace winrt::FenxiangApp::implementation
             m_pinPanelOpen = showPinPanel;
             ResizeWindowForLayout(false);
         }
+
+        RefreshServiceToggle();
     }
 
     void MainWindow::RefreshBackendStatusAsync()
@@ -614,6 +810,7 @@ namespace winrt::FenxiangApp::implementation
         }
 
         PopulateUiFromConfig();
+        RefreshServiceToggle();
         RefreshBackendStatusAsync();
 
         if (!m_pollTimer)
@@ -864,44 +1061,65 @@ namespace winrt::FenxiangApp::implementation
         std::string skipped = m_config.skipped_update_version.value_or(std::string());
         auto dispatcher = this->DispatcherQueue();
         auto backend = m_backend;
+        const std::string current = fenxiang::app::APP_VERSION_STRING;
 
-        std::thread([dispatcher, weak = get_weak(), backend, skipped]()
+        std::thread([dispatcher, weak = get_weak(), backend, skipped, current]()
         {
+            const auto parsed = fenxiang::ReleaseUpdateClient::try_parse_semver(current);
             fenxiang::UpdateCheckResult result = backend
                 ? backend->check_update()
                 : fenxiang::ReleaseUpdateClient::check_latest(
                     fenxiang::ReleaseUpdateClient::winhttp_get,
-                    fenxiang::Version{ 0, 6, 0 },
+                    parsed.value_or(fenxiang::Version{}),
                     fenxiang::PublishVariant::Fdd,
                     std::nullopt);
 
             std::string message;
+            std::string url;
             if (result.error_message)
             {
                 message = *result.error_message;
             }
             else if (result.has_update && result.latest)
             {
-                std::string latest = result.latest->version.to_string();
+                const std::string latest = result.latest->version.to_string();
                 if (!skipped.empty() && skipped == latest)
                 {
-                    message = "当前版本 v0.6.0，已是最新";
+                    message = "当前版本 v" + current + "，已是最新";
                 }
                 else
                 {
-                    message = "发现新版本 v" + latest + "，请前往发布页下载";
+                    message = "发现新版本 v" + latest;
+                    url = result.latest->html_url;
                 }
             }
             else
             {
-                message = "当前版本 v0.5.0，已是最新";
+                message = "当前版本 v" + current + "，已是最新";
             }
 
-            dispatcher.TryEnqueue([weak, message]()
+            dispatcher.TryEnqueue([weak, message, url]()
             {
-                if (auto self = weak.get())
+                auto self = weak.get();
+                if (!self)
+                {
+                    return;
+                }
+                if (url.empty())
                 {
                     self->NotifyUser("Fenxiang 检查更新", message);
+                    return;
+                }
+                const std::wstring heading = Utf8ToWstring(message);
+                if (ShowWin10ConfirmDialog(
+                        self->GetHwnd(),
+                        L"Fenxiang 检查更新",
+                        heading.c_str(),
+                        L"打开 GitHub 发布页下载压缩包：解压到新目录后运行一次 Fenxiang.App.exe，"
+                        L"在弹出的 UAC 里点「是」，后台服务会自动改指向新版本，旧目录随后可以删除。",
+                        L"打开发布页", L"稍后", TD_INFORMATION_ICON))
+                {
+                    (void)fenxiang::app::open_url(url);
                 }
             });
         }).detach();

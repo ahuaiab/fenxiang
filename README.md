@@ -22,9 +22,13 @@ Fenxiang 是一个面向 Windows 10（x64）的开源近场互传工具，支持
  首次启动与后台服务
 
 - 首次启动（或检测到后台服务未运行时）会弹出一次 UAC 提示，以管理员权限执行 `Fenxiang.App.exe --install-service`：注册并启动系统服务 `FenxiangService`（`LocalSystem`、自动启动）、更新服务可执行文件路径，并写入 5684 防火墙规则。允许后蓝牙发现、跨网 Wi-Fi Direct、通信共享与局域网直传功能全部可用。
-- 若取消 UAC 或安装失败，程序会降级为**进程内嵌模式**（仅当前用户权限）运行，并在设置窗口顶部显示黄色提示条：此时蓝牙广播（需要 `SeLoadDriverPrivilege`）、通信共享与防火墙规则不可用。点击提示条中的「重试安装」可再次触发安装；也可手动以管理员身份运行 `Fenxiang.App.exe --install-service`。
+- 若取消 UAC 或安装失败，程序会降级为**进程内嵌模式**（仅当前用户权限）运行，并在设置窗口顶部显示黄色提示条：此时蓝牙广播（需要 `SeLoadDriverPrivilege`）、通信共享与防火墙规则不可用。点击提示条中的「安装服务」可再次触发安装；也可手动以管理员身份运行 `Fenxiang.App.exe --install-service`。
 - 自动安装每次安装只会尝试一次：取消或失败后会写入 `%LOCALAPPDATA%\Fenxiang\service_install_declined.flag`，之后启动直接进入内嵌模式并显示提示条，不再重复弹 UAC；成功安装后该标记会自动删除。
-- 卸载后台服务（管理员身份）：`Fenxiang.App.exe --uninstall-service`。
+- 设置窗口右上角有「安装服务 / 卸载服务」开关按钮，实时反映 SCM 状态：服务运行中显示「卸载服务」，未安装或已停止显示「安装服务」。
+  - 点击「安装服务」：提权（UAC）重新注册并启动 `FenxiangService`，服务会指向当前目录的 `Fenxiang.App.exe`。
+  - 点击「卸载服务」：确认后提权停止并删除 `FenxiangService`、移除 5684 防火墙规则，然后自动回退到进程内嵌模式，并在顶部提示功能受限；同时写入跳过标记，下次启动不会自动再弹 UAC（按钮仍可随时重新安装）。
+  - 等价命令行：`Fenxiang.App.exe --uninstall-service`（管理员身份）。
+- 更新版本：**不要原地覆盖旧目录**（运行中的服务会锁住旧 exe）。下载新版本 zip → 解压到新目录 → 直接运行新目录里的 `Fenxiang.App.exe` → 若服务指向别的目录，程序会强制提权重装并把服务改指向新版本（UAC 点「是」）；确认新版本工作后删除旧目录即可。点击窗口左下角版本号可检查更新并打开下载页。
 
 ---
 
