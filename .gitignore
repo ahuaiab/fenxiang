@@ -31,14 +31,14 @@ Desktop.ini
 .DS_Store
 
 # C++ / MSBuild / WinUI 3 build outputs
-cpp/.out/
-cpp/**/x64/
-cpp/**/Win32/
-cpp/**/ARM64/
-cpp/**/Generated Files/
-cpp/**/Debug/
-cpp/**/Release/
-cpp/packages/
+.out/
+x64/
+Win32/
+ARM64/
+Generated Files/
+Debug/
+Release/
+packages/
 *.obj
 *.pdb
 *.ipdb
