@@ -78,6 +78,6 @@ msbuild Fenxiang.sln /m /restore /p:Configuration=Release /p:Platform=x64
 
 GitHub Actions（[`.github/workflows/release.yml`](.github/workflows/release.yml)）：
 
-- 推送到 `main`、PR、手动触发（workflow_dispatch）或发布 Release 时，在 `windows-latest` 上以 `Release|x64` 编译整个解决方案并运行测试。
+- 推送到 `main`、PR、手动触发（workflow_dispatch）或发布 Release 时，在 `windows-2022`（自带 VS 2022 与 `v143` 工具集）上以 `Release|x64` 编译整个解决方案并运行测试。
 - 构建完成后自动打包 `fenxiang-v<版本>-win-x64.zip` 与 `SHA256SUMS.txt`，作为 Actions Artifact `fenxiang-win-x64-unsigned` 上传。
 - 发布 GitHub Release 时（且仓库变量 `SIGNPATH_ENABLED` 不为 `true`），工作流会把 zip 与校验文件自动附加到该 Release 资产。

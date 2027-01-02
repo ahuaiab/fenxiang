@@ -28,4 +28,4 @@
 - **Roles**:
   - **Committers and reviewers**: Repository maintainers listed in GitHub repository settings.
   - **Approvers**: Project owners designated in SignPath organization settings.
-- **Build provenance**: All signed release artifacts are built exclusively on GitHub-hosted runners (`windows-latest`) directly from public source commits in this repository via `.github/workflows/release.yml`.
+- **Build provenance**: All release artifacts are built exclusively on GitHub-hosted runners (`windows-2022`) directly from public source commits in this repository via `.github/workflows/release.yml`.

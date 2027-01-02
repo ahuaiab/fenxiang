@@ -15,7 +15,7 @@ permissions:
 jobs:
   build:
     name: Build & Test (GitHub-Hosted)
-    runs-on: windows-latest
+    runs-on: windows-2022
     outputs:
       app-version: ${{ steps.resolve-version.outputs.version }}
 
