@@ -45,6 +45,7 @@ constexpr UINT MENU_ID_CLEAR_LOGS = 1008;
 constexpr UINT MENU_ID_OPEN_CONFIG = 1009;
 constexpr UINT MENU_ID_EXIT = 1010;
 constexpr UINT MENU_ID_SUBMIT_FEEDBACK = 1011;
+constexpr UINT MENU_ID_IMPORT_KEY = 1012;
 
 constexpr wchar_t TRAY_CLASS_NAME[] = L"FenxiangTrayWindowClass";
 constexpr wchar_t TRAY_MENU_CLASS_NAME[] = L"FenxiangTrayMenuWindowClass";
@@ -536,6 +537,7 @@ std::wstring icon_for_menu_item(const TrayMenuItemInfo& item) {
     if (item.id == "modem_unbind") return L"\uE711";
     if (item.id == "auto_start") return item.checked ? L"\uE73E" : L"\uE739";
     if (item.id == "pick_save_dir") return L"\uE8B7";
+    if (item.id == "import_key") return L"\uE8D7";
     if (item.id == "check_update") return L"\uE895";
     if (item.id == "config_mirror") return L"\uE774";
     if (item.id == "open_logs") return L"\uE7C3";
@@ -551,6 +553,7 @@ UINT command_for_menu_id(std::string_view id) {
     if (id == "modem_unbind") return MENU_ID_MODEM_UNBIND;
     if (id == "auto_start") return MENU_ID_AUTO_START;
     if (id == "pick_save_dir") return MENU_ID_PICK_SAVE_DIR;
+    if (id == "import_key") return MENU_ID_IMPORT_KEY;
     if (id == "check_update") return MENU_ID_CHECK_UPDATE;
     if (id == "config_mirror") return MENU_ID_CONFIG_MIRROR;
     if (id == "open_logs") return MENU_ID_OPEN_LOGS;
@@ -620,6 +623,7 @@ std::vector<TrayMenuItemInfo> build_tray_menu_items(const TrayMenuStatus& status
     items.push_back({"separator", "", "", true, false, false, false, false});
 
     items.push_back({"pick_save_dir", "设置接收目录", "", false, false, false, false, true});
+    items.push_back({"import_key", "导入离线密钥", "", false, false, !status.has_key, false, true});
     std::string update_text = status.update_label;
     if (update_text.empty()) {
         update_text = status.version.empty() ? "检查版本更新" : ("检查更新 " + status.version);
@@ -975,6 +979,9 @@ struct TrayHost::Impl {
                 break;
             case MENU_ID_PICK_SAVE_DIR:
                 if (callbacks.on_pick_save_dir) callbacks.on_pick_save_dir();
+                break;
+            case MENU_ID_IMPORT_KEY:
+                if (callbacks.on_import_key) callbacks.on_import_key();
                 break;
             case MENU_ID_CHECK_UPDATE:
                 if (callbacks.on_check_update) callbacks.on_check_update();

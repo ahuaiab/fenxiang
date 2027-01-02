@@ -8374,6 +8374,7 @@ int main() {
                       has_id(connected_items, "modem_unbind") &&
                       has_id(connected_items, "auto_start") &&
                       has_id(connected_items, "pick_save_dir") &&
+                      has_id(connected_items, "import_key") &&
                       has_id(connected_items, "check_update") &&
                       has_id(connected_items, "config_mirror") &&
                       has_id(connected_items, "open_logs") &&

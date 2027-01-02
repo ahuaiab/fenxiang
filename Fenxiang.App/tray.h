@@ -24,6 +24,7 @@ struct TrayMenuStatus {
     bool modem_bound = false;
     std::string modem_summary = "通信共享：未绑定";
     bool auto_start = false;
+    bool has_key = false;
     std::string update_label;
 };
 
@@ -77,6 +78,7 @@ struct TrayCallbacks {
     std::function<void()> on_modem_unbind;
     std::function<void()> on_toggle_auto_start;
     std::function<void()> on_pick_save_dir;
+    std::function<void()> on_import_key;
     std::function<void()> on_check_update;
     std::function<void()> on_config_mirror;
     std::function<void()> on_open_logs;

@@ -126,6 +126,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     };
 
     std::atomic<bool> modem_busy{false};
+    std::atomic<bool> key_busy{false};
     std::atomic<bool> update_busy{false};
     std::unique_ptr<fenxiang::app::TrayHost> tray;
 
@@ -146,6 +147,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         out.modem_state = st.modem.state;
         out.modem_bound = st.modem.bound;
         out.auto_start = cfg.auto_start;
+        out.has_key = st.has_key;
 
         if (st.modem.state == "connected") {
             out.modem_summary = "通信共享：已连接";
@@ -259,6 +261,22 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             } else {
                 notify_toast("Fenxiang", warning.empty() ? "保存接收目录失败" : warning);
             }
+        }).detach();
+    };
+
+    cb.on_import_key = [backend, &key_busy]() {
+        if (!backend || key_busy.exchange(true)) return;
+        std::thread([backend, &key_busy]() {
+            struct Guard {
+                std::atomic<bool>& flag;
+                ~Guard() { flag.store(false); }
+            } guard{key_busy};
+
+            const auto picked = fenxiang::app::pick_installer_file();
+            if (!picked.has_value() || picked->empty()) return;
+            notify_toast("Fenxiang 离线密钥", "正在从安装包提取密钥，请稍候...");
+            const auto outcome = backend->extract_installer(*picked);
+            notify_toast("Fenxiang 离线密钥", outcome.message);
         }).detach();
     };
 
