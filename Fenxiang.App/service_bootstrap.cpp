@@ -196,7 +196,7 @@ ServiceBootstrapOutcome ensure_background_service(const std::string& data_dir, b
     } catch (const std::exception& ex) {
         return {ServiceBootstrapResult::Failed, ex.what()};
     }
-    if (state == ServiceState::Running) {
+    if (state == ServiceState::Running && !force) {
         return {ServiceBootstrapResult::AlreadyRunning, {}};
     }
 
@@ -242,8 +242,8 @@ ServiceBootstrapOutcome ensure_background_service(const std::string& data_dir, b
 std::string service_bootstrap_banner(const ServiceBootstrapOutcome& outcome) {
     switch (outcome.result) {
     case ServiceBootstrapResult::Declined:
-        return "后台服务未安装，蓝牙发现、通信共享和防火墙规则不可用；"
-               "点击「重试安装」并允许管理员权限可启用全部功能。";
+        return "后台服务未就绪（未授予管理员权限或被拒绝访问），蓝牙发现、通信共享和防火墙规则不可用；"
+               "点击「重试安装」并允许管理员权限可恢复全部功能。";
     case ServiceBootstrapResult::Failed: {
         std::string detail = outcome.detail;
         if (detail.size() > 80) detail.resize(80);

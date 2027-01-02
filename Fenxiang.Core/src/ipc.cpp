@@ -2,6 +2,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include <bcrypt.h>
+#include <sddl.h>
 
 #include "fenxiang/ipc.h"
 
@@ -13,6 +14,8 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#pragma comment(lib, "advapi32.lib")
 
 namespace fenxiang {
 
@@ -839,6 +842,20 @@ ServiceIpcServer::ServiceIpcServer(std::string pipe_name, Handler handler) {
     Impl* p = impl_.get();
     try {
         impl_->accept_thread = std::thread([p]() {
+            // The service runs as LocalSystem, whose default named-pipe DACL only
+            // grants SYSTEM/Administrators. The settings UI runs unelevated as the
+            // interactive user, so grant Authenticated Users read/write explicitly
+            // (access is still gated by the per-instance IPC token).
+            SECURITY_ATTRIBUTES sa{};
+            sa.nLength = sizeof(sa);
+            PSECURITY_DESCRIPTOR pipe_sd = nullptr;
+            if (::ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)", SDDL_REVISION_1,
+                    &pipe_sd, nullptr)) {
+                sa.lpSecurityDescriptor = pipe_sd;
+            } else {
+                pipe_sd = nullptr;
+            }
             bool first = true;
             while (!p->disposed.load()) {
                 OVERLAPPED ov{};
@@ -848,7 +865,8 @@ ServiceIpcServer::ServiceIpcServer(std::string pipe_name, Handler handler) {
                     wide_from_utf8(p->full_name).c_str(),
                     PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
                     PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-                    PIPE_UNLIMITED_INSTANCES, 65536, 65536, 0, nullptr);
+                    PIPE_UNLIMITED_INSTANCES, 65536, 65536, 0,
+                    pipe_sd != nullptr ? &sa : nullptr);
                 if (pipe == INVALID_HANDLE_VALUE) {
                     ::CloseHandle(ov.hEvent);
                     break;
@@ -881,6 +899,7 @@ ServiceIpcServer::ServiceIpcServer(std::string pipe_name, Handler handler) {
                 ::CloseHandle(pipe);
                 ::CloseHandle(ov.hEvent);
             }
+            if (pipe_sd != nullptr) ::LocalFree(pipe_sd);
         });
     } catch (...) {
         ::CloseHandle(impl_->stop_event);

@@ -3,8 +3,8 @@
 1 ICON "Assets\\app.ico"
 
 1 VERSIONINFO
- FILEVERSION 0,6,1,0
- PRODUCTVERSION 0,6,1
+ FILEVERSION 0,6,2,0
+ PRODUCTVERSION 0,6,2
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS 0x40004L
@@ -16,11 +16,11 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "FileDescription", "Fenxiang"
-            VALUE "FileVersion", "0.6.1.0"
+            VALUE "FileVersion", "0.6.2.0"
             VALUE "InternalName", "Fenxiang.App.exe"
             VALUE "OriginalFilename", "Fenxiang.App.exe"
             VALUE "ProductName", "Fenxiang"
-            VALUE "ProductVersion", "0.6.1"
+            VALUE "ProductVersion", "0.6.2"
         END
     END
     BLOCK "VarFileInfo"

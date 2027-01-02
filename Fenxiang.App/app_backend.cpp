@@ -614,7 +614,7 @@ ModemActionResult AppBackend::modem_unbind() {
 }
 
 fenxiang::UpdateCheckResult AppBackend::check_update() const {
-    const fenxiang::Version current{0, 6, 0};
+    const fenxiang::Version current{0, 6, 2};
     return fenxiang::ReleaseUpdateClient::check_latest(
         fenxiang::ReleaseUpdateClient::winhttp_get, current, fenxiang::PublishVariant::Fdd,
         std::nullopt);

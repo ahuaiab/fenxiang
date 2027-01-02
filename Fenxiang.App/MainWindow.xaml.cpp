@@ -12,6 +12,7 @@
 #include "toast_notifier.h"
 #include "service_bootstrap.h"
 #include "fenxiang/auth.h"
+#include "fenxiang/service/service_installer.h"
 #include "fenxiang/startup.h"
 #include "fenxiang/update.h"
 
@@ -316,7 +317,17 @@ namespace winrt::FenxiangApp::implementation
                     }
                     else
                     {
-                        if (self->m_backend)
+                        bool serviceRunning = false;
+                        try
+                        {
+                            serviceRunning =
+                                fenxiang::service::ServiceInstaller::query_state() ==
+                                fenxiang::service::ServiceState::Running;
+                        }
+                        catch (...)
+                        {
+                        }
+                        if (!serviceRunning && self->m_backend)
                         {
                             (void)self->m_backend->start_engine();
                         }
@@ -444,8 +455,11 @@ namespace winrt::FenxiangApp::implementation
             EngineStatusDot().Fill(LookupBrush(
                 L"SystemFillColorSuccessBrush",
                 winrt::Windows::UI::ColorHelper::FromArgb(255, 15, 123, 15)));
-            std::string label = "后台引擎：" +
-                (status.service_status_text.empty() ? std::string("运行中") : status.service_status_text);
+            const std::string raw = status.service_status_text.empty()
+                ? std::string("运行中")
+                : status.service_status_text;
+            const std::string label =
+                raw.rfind("后台引擎", 0) == 0 ? raw : ("后台引擎：" + raw);
             EngineStatusText().Text(Utf8ToHstring(label));
         }
         else

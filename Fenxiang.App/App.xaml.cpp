@@ -122,11 +122,22 @@ namespace winrt::FenxiangApp::implementation
         std::string serviceBanner;
         try
         {
-            if (fenxiang::service::ServiceInstaller::query_state() !=
-                fenxiang::service::ServiceState::Running)
+            const auto state = fenxiang::service::ServiceInstaller::query_state();
+            const bool serviceRunning = (state == fenxiang::service::ServiceState::Running);
+            bool serviceUsable = false;
+            if (serviceRunning)
             {
-                const auto bootstrap =
-                    fenxiang::app::ensure_background_service(m_backend->data_dir(), false);
+                // SCM reports Running, but a stale service image (e.g. the binary
+                // was replaced on disk) may be unreachable over its IPC pipe.
+                const auto probe = m_backend->get_status();
+                serviceUsable = probe.service_connected;
+            }
+            if (!serviceUsable)
+            {
+                // When a running-but-unreachable service is detected, force a
+                // reinstall/restart so the service runs the current binary.
+                const auto bootstrap = fenxiang::app::ensure_background_service(
+                    m_backend->data_dir(), serviceRunning);
                 if (bootstrap.result == fenxiang::app::ServiceBootstrapResult::Installed ||
                     bootstrap.result == fenxiang::app::ServiceBootstrapResult::AlreadyRunning)
                 {
@@ -136,7 +147,12 @@ namespace winrt::FenxiangApp::implementation
                 }
                 else
                 {
-                    (void)m_backend->start_engine();
+                    if (!serviceRunning)
+                    {
+                        (void)m_backend->start_engine();
+                    }
+                    // Otherwise a stale service still holds the channels; do not
+                    // start a conflicting in-process runner, just show the banner.
                     serviceBanner = fenxiang::app::service_bootstrap_banner(bootstrap);
                 }
             }

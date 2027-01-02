@@ -83,6 +83,13 @@ jobs:
             $_.PSIsContainer -or ($exclude -notcontains $_.Extension.ToLowerInvariant())
           } | Copy-Item -Destination $stage -Recurse -Force
 
+          # Keep only English/Chinese UI resources; drop the other ~80 locale folders
+          # that the self-contained Windows App SDK runtime ships (MRT falls back to en-us).
+          $keep = @('en-us', 'en-gb', 'zh-cn', 'zh-tw')
+          Get-ChildItem -Path $stage -Directory | Where-Object {
+            $_.Name -match '^[a-z]{2,3}(-[A-Za-z0-9]+)*$' -and ($keep -notcontains $_.Name.ToLowerInvariant())
+          } | Remove-Item -Recurse -Force
+
           if (Test-Path $zip) { Remove-Item -Force $zip }
           Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -CompressionLevel Optimal
 
