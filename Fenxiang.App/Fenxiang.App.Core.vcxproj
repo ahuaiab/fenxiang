@@ -15,6 +15,8 @@
     <ProjectName>Fenxiang.App.Core</ProjectName>
     <RootNamespace>FenxiangAppCore</RootNamespace>
     <WindowsTargetPlatformVersion>10.0.26100.0</WindowsTargetPlatformVersion>
+    <BaseIntermediateOutputPath>$(MSBuildProjectDirectory)\obj\AppCore\</BaseIntermediateOutputPath>
+    <MSBuildProjectExtensionsPath>$(BaseIntermediateOutputPath)</MSBuildProjectExtensionsPath>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
   <PropertyGroup Label="Configuration">
@@ -26,6 +28,7 @@
   <PropertyGroup>
     <RestoreProjectStyle>PackageReference</RestoreProjectStyle>
     <ResolveNuGetPackages>false</ResolveNuGetPackages>
+    <IntDir>$(Platform)\$(Configuration)\AppCore\</IntDir>
   </PropertyGroup>
   <ItemGroup>
     <ProjectCapability Include="PackageReferences" />
@@ -38,7 +41,7 @@
       <WarningLevel>Level4</WarningLevel>
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
       <AdditionalOptions>/utf-8 /bigobj %(AdditionalOptions)</AdditionalOptions>
-      <AdditionalIncludeDirectories>$(ProjectDir)..\Fenxiang.Core\include;$(ProjectDir)..\Fenxiang.Radio\include;$(ProjectDir)..\Fenxiang.Service\include;$(ProjectDir)..\Fenxiang.App;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)..\Fenxiang.Core\include;$(ProjectDir)..\Fenxiang.Radio\include;$(ProjectDir)..\Fenxiang.Service\include;$(ProjectDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>_UNICODE;UNICODE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
   </ItemDefinitionGroup>
@@ -57,13 +60,13 @@
     </ClCompile>
   </ItemDefinitionGroup>
   <ItemGroup>
-    <ClCompile Include="..\Fenxiang.App\app_backend.cpp" />
-    <ClCompile Include="..\Fenxiang.App\cli.cpp" />
-    <ClCompile Include="..\Fenxiang.App\dialogs.cpp" />
-    <ClCompile Include="..\Fenxiang.App\self_updater.cpp" />
-    <ClCompile Include="..\Fenxiang.App\shell_send_pipe.cpp" />
-    <ClCompile Include="..\Fenxiang.App\toast_notifier.cpp" />
-    <ClCompile Include="..\Fenxiang.App\tray.cpp" />
+    <ClCompile Include="app_backend.cpp" />
+    <ClCompile Include="cli.cpp" />
+    <ClCompile Include="dialogs.cpp" />
+    <ClCompile Include="self_updater.cpp" />
+    <ClCompile Include="shell_send_pipe.cpp" />
+    <ClCompile Include="toast_notifier.cpp" />
+    <ClCompile Include="tray.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Fenxiang.Core\Fenxiang.Core.vcxproj">

@@ -3,10 +3,13 @@ name: Build, Test & Package Fenxiang
 on:
   push:
     branches: [ main ]
-    tags: [ 'v*' ]
   pull_request:
     branches: [ main ]
   workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -20,7 +23,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Resolve version
         id: resolve-version
@@ -41,10 +44,18 @@ jobs:
           Write-Output "Resolved version: v$ver"
 
       - name: Setup MSBuild
-        uses: microsoft/setup-msbuild@v2
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $msbuild = & $vswhere -latest -requires Microsoft.Component.MSBuild -find "MSBuild\**\Bin\amd64\MSBuild.exe" | Select-Object -First 1
+          if (-not $msbuild) {
+            throw "MSBuild.exe not found"
+          }
+          Split-Path -Parent $msbuild | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          Write-Output "Added MSBuild to PATH: $msbuild"
 
       - name: Cache NuGet packages
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ${{ env.USERPROFILE }}\.nuget\packages
           key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.vcxproj') }}
@@ -96,7 +107,7 @@ jobs:
           Get-Content (Join-Path $dist 'SHA256SUMS.txt')
 
       - name: Upload release artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: fenxiang-win-x64-unsigned
           path: |
@@ -107,14 +118,14 @@ jobs:
   publish-release:
     name: Publish Release Assets
     needs: build
-    if: ${{ vars.SIGNPATH_ENABLED != 'true' && github.event_name == 'push' && github.ref_type == 'tag' }}
+    if: ${{ vars.SIGNPATH_ENABLED != 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
 
     steps:
       - name: Download release artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v5
         with:
           name: fenxiang-win-x64-unsigned
           path: ./release-assets
@@ -133,15 +144,15 @@ jobs:
           set -euo pipefail
           ls -l release-assets
 
-          # Only tags (vX.Y.Z) publish release assets;
-          # pushes to main just build and upload the Actions artifact.
-          tag="$REF_NAME"
+          # Publish release automatically from APP_VERSION_STRING on main pushes.
+          tag="v$VERSION"
 
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" release-assets/* --clobber
             echo "Uploaded assets to existing release $tag"
           else
             gh release create "$tag" release-assets/* \
+              --target "$SHA" \
               --title "Fenxiang $tag" \
               --generate-notes
             echo "Created release $tag with assets"

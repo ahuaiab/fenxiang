@@ -86,5 +86,5 @@ msbuild Fenxiang.sln /m /restore /p:Configuration=Release /p:Platform=x64
 
 
 自动构建与发布（GitHub Actions）：
-- 推送到 `main` / Pull Request：只编译、跑测试并把 zip 上传为 Actions Artifact（`fenxiang-win-x64-unsigned`），不发布 Release。
-- 推送 `vX.Y.Z` 标签（先同步上述两处版本号）：自动编译、打包，并创建或更新对应 Release（仅正式版，无预发布）附加 `fenxiang-vX.Y.Z-win-x64.zip` 与 `SHA256SUMS.txt`。
+- Pull Request：只编译、跑测试并上传 Actions Artifact（`fenxiang-win-x64-unsigned`），不发布 Release。
+- 推送到 `main`（或手动触发）：自动编译、测试、打包，并按 `APP_VERSION_STRING` 自动创建或更新对应 `vX.Y.Z` Release（附加 `fenxiang-vX.Y.Z-win-x64.zip` 与 `SHA256SUMS.txt`）。

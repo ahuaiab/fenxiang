@@ -59,7 +59,7 @@
     <ClCompile Include="src\main.cpp" />
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="..\Fenxiang.App.Core\Fenxiang.App.Core.vcxproj">
+    <ProjectReference Include="..\Fenxiang.App\Fenxiang.App.Core.vcxproj">
       <Project>{A1B2C3D4-0006-4000-8000-000000000006}</Project>
     </ProjectReference>
     <ProjectReference Include="..\Fenxiang.Core\Fenxiang.Core.vcxproj">

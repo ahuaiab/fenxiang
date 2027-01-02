@@ -12,7 +12,7 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "Fenxiang.Radio", "Fenxiang.
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "Fenxiang.Service", "Fenxiang.Service\Fenxiang.Service.vcxproj", "{A1B2C3D4-0005-4000-8000-000000000005}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "Fenxiang.App.Core", "Fenxiang.App.Core\Fenxiang.App.Core.vcxproj", "{A1B2C3D4-0006-4000-8000-000000000006}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "Fenxiang.App.Core", "Fenxiang.App\Fenxiang.App.Core.vcxproj", "{A1B2C3D4-0006-4000-8000-000000000006}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
