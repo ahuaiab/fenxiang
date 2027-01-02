@@ -1,6 +1,6 @@
  Fenxiang
 
-> A lightweight, zero-dependency, pure C / .NET 8 Windows background service for local near-field wireless file transfer.
+> A lightweight, zero-dependency, native C++20 / WinUI 3 Windows app and background service for local near-field wireless file transfer.
 
 Fenxiang 是一个面向 Windows 10（x64）的开源近场互传工具，支持同局域网高速直传、跨网 / 无局域网 BLE + Wi-Fi Direct 自动回退的双向文件互传，以及通信共享。
 
@@ -11,7 +11,7 @@ Fenxiang 是一个面向 Windows 10（x64）的开源近场互传工具，支持
 - 本项目为独立开源的协议互操作实现，与任何硬件厂商、手机厂商或操作系统厂商均无隶属、赞助、授权或背书关系。
 - 本仓库不包含、不分发任何第三方专有二进制文件、私钥、证书、设备凭据或密钥派生常量。
 - 使用者需自行承担合规使用责任，并自行准备所需的外部密钥配置文件。
-- ⚠️ 非商用声明：本项目包含的局域网高速传输模块（`Fenxiang.Core/StarRiver/`）参考自 `SoulLinkIly/HiShare`（`PolyForm Noncommercial License 1.0.0`），因此本项目整体仅限个人学习与开源非商业用途使用与分发；如需商业用途，须先移除或替换该模块，或向原作者取得商业授权（详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）。
+- ⚠️ 非商用声明：本项目包含的局域网高速传输模块（`Fenxiang.Core/include/fenxiang/starriver/`、`Fenxiang.Core/src/starriver/`）参考自 `SoulLinkIly/HiShare`（`PolyForm Noncommercial License 1.0.0`），因此本项目整体仅限个人学习与开源非商业用途使用与分发；如需商业用途，须先移除或替换该模块，或向原作者取得商业授权（详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）。
 
 ---
 
@@ -37,7 +37,7 @@ Fenxiang 是一个面向 Windows 10（x64）的开源近场互传工具，支持
   3. 获取以下两个已脱敏的纯文本日志（可通过 `Win + R` 打开对应目录）：
      - 后台服务与传输主日志（最关键）：`%PROGRAMDATA%\Fenxiang\service.log`（`Win + R` 输入 `%PROGRAMDATA%\Fenxiang`）
      - 界面 / 右键发送 / 桌面通知日志：`%LOCALAPPDATA%\Fenxiang\startup.log`（`Win + R` 输入 `%LOCALAPPDATA%\Fenxiang`）
-  4. 前往 GitHub 仓库的 Issues → New issue → Bug 反馈 模板上传这两个日志文件，并注明：Fenxiang 版本（窗口标题或 `fenxiang.exe --version`）、Windows 版本、蓝牙网卡型号、手机型号与系统版本，以及传输场景（同局域网 5684 / 跨网 BLE+Wi-Fi Direct）。
+  4. 前往 GitHub 仓库的 Issues → New issue → Bug 反馈 模板上传这两个日志文件，并注明：Fenxiang 版本（窗口标题或 `Fenxiang.App.exe --version`）、Windows 版本、蓝牙网卡型号、手机型号与系统版本，以及传输场景（同局域网 5684 / 跨网 BLE+Wi-Fi Direct）。
 - 隐私与安全提示：
   - 上述两个日志仅记录 UTC 时间戳、事件标签与脱敏统计，不包含密钥、热点口令、蓝牙 MAC 原文、文件名或用户路径，可安全公开提交。
   - 切勿上传 `share.key`、`modem_trust.json`、`config.json`、`ipc.json` 或任何私钥/密钥文件。
@@ -47,7 +47,37 @@ Fenxiang 是一个面向 Windows 10（x64）的开源近场互传工具，支持
 
  许可证与代码签名
 
-- 除 `Fenxiang.Core/StarRiver/` 外，本项目自研代码采用 [MIT License](LICENSE) 开源。
-- 通信共享模块（`Fenxiang.Core/Modem/`、`Fenxiang.Radio/Modem/`、`Fenxiang.App/Services/ModemShareEngine.cs`、`Fenxiang.App/UI/ModemBindDialog.cs`）为纯 C / .NET 8 独立净室自研实现（MIT License），未拷贝或复用任何第三方源码（仅参考 OpenHarmony 公开软总线与设备认证协议规范实现互操作）。
-- `Fenxiang.Core/StarRiver/` 参考自 [SoulLinkIly/HiShare](https://github.com/SoulLinkIly/HiShare)（`Copyright (c) 2026 LCH`），受 [PolyForm Noncommercial License 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0/) 约束，仅限个人与开源非商用；包含该模块的整体仓库与发布产物须遵守非商用限制，详情见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
-- 代码签名策略与隐私声明见 [SECURITY.md](SECURITY.md)（支持通过 SignPath Foundation 为 GitHub Actions 公开构建产物提供免费开源代码签名）。
+- 除 `Fenxiang.Core/include/fenxiang/starriver/` 与 `Fenxiang.Core/src/starriver/` 外，本项目自研代码采用 [MIT License](LICENSE) 开源。
+- 通信共享模块（`Fenxiang.Core/include/fenxiang/modem/`、`Fenxiang.Core/src/modem/`、`Fenxiang.Radio/include/fenxiang/radio/modem/`、`Fenxiang.Radio/src/modem/`、`Fenxiang.Service/src/modem_share_engine.cpp`、`Fenxiang.Service/src/modem_share_engine_session.cpp`）为纯 C++20 独立净室自研实现（MIT License），未拷贝或复用任何第三方源码（仅参考 OpenHarmony 公开软总线与设备认证协议规范实现互操作）。
+- `Fenxiang.Core/include/fenxiang/starriver/` 与 `Fenxiang.Core/src/starriver/` 参考自 [SoulLinkIly/HiShare](https://github.com/SoulLinkIly/HiShare)（`Copyright (c) 2026 LCH`），受 [PolyForm Noncommercial License 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0/) 约束，仅限个人与开源非商用；包含该模块的整体仓库与发布产物须遵守非商用限制，详情见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+- 代码签名策略与隐私声明见 [SECURITY.md](SECURITY.md)。
+
+---
+
+## 构建与发布
+
+仓库根目录即 C++20 / WinUI 3 工程根目录，解决方案为 [`Fenxiang.sln`](Fenxiang.sln)（`x64` 平台，`Release` / `Debug`）：
+
+| 项目 | 类型 | 说明 |
+| --- | --- | --- |
+| `Fenxiang.Core` | 静态库 | 协议、配置、认证、局域网（StarRiver）/ 通信共享核心实现 |
+| `Fenxiang.Radio` | 静态库 | BLE、Wi-Fi Direct、射频与通信共享射频通道 |
+| `Fenxiang.Service` | 静态库 | 后台服务（`--service`）与通信共享引擎 |
+| `Fenxiang.App` | WinUI 3 应用 | 桌面界面、托盘、CLI、通知（产物 `Fenxiang.App.exe`，Windows App SDK 自包含） |
+| `Fenxiang.Tests` | 控制台 | 单元测试与控制台测试程序 `Fenxiang.Tests.exe` |
+
+本地构建（需 Visual Studio 2022 Build Tools、`v143` 工具集、Windows SDK `10.0.26100`）：
+
+```powershell
+msbuild Fenxiang.sln /m /restore /p:Configuration=Release /p:Platform=x64
+.\x64\Release\Fenxiang.Tests.exe
+```
+
+- 构建产物输出到 `x64\Release\Fenxiang.App\`（整个文件夹为一个自包含运行目录，不能只拷 `.exe`）。
+- 版本号来源：`Fenxiang.App/app_backend.h` 中的 `APP_VERSION_STRING`，同时需同步 `Fenxiang.App/Fenxiang.rc` 与 `Fenxiang.App/MainWindow.xaml` 中显示的版本。
+
+GitHub Actions（[`.github/workflows/release.yml`](.github/workflows/release.yml)）：
+
+- 推送到 `main`、PR、手动触发（workflow_dispatch）或发布 Release 时，在 `windows-latest` 上以 `Release|x64` 编译整个解决方案并运行测试。
+- 构建完成后自动打包 `fenxiang-v<版本>-win-x64.zip` 与 `SHA256SUMS.txt`，作为 Actions Artifact `fenxiang-win-x64-unsigned` 上传。
+- 发布 GitHub Release 时（且仓库变量 `SIGNPATH_ENABLED` 不为 `true`），工作流会把 zip 与校验文件自动附加到该 Release 资产。

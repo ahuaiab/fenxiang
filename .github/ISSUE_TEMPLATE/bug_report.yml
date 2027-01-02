@@ -19,7 +19,7 @@ body:
     id: version
     attributes:
       label: "Fenxiang 版本"
-      placeholder: "例如：v0.3.0（可查看设置窗口标题或运行 fenxiang.exe --version）"
+      placeholder: "例如：v0.3.0（可查看设置窗口标题或运行 Fenxiang.App.exe --version）"
     validations:
       required: true
   - type: dropdown
