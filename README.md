@@ -19,6 +19,15 @@ Fenxiang 是一个面向 Windows 10（x64）的开源近场互传工具，支持
 
 ---
 
+ 首次启动与后台服务
+
+- 首次启动（或检测到后台服务未运行时）会弹出一次 UAC 提示，以管理员权限执行 `Fenxiang.App.exe --install-service`：注册并启动系统服务 `FenxiangService`（`LocalSystem`、自动启动）、更新服务可执行文件路径，并写入 5684 防火墙规则。允许后蓝牙发现、跨网 Wi-Fi Direct、通信共享与局域网直传功能全部可用。
+- 若取消 UAC 或安装失败，程序会降级为**进程内嵌模式**（仅当前用户权限）运行，并在设置窗口顶部显示黄色提示条：此时蓝牙广播（需要 `SeLoadDriverPrivilege`）、通信共享与防火墙规则不可用。点击提示条中的「重试安装」可再次触发安装；也可手动以管理员身份运行 `Fenxiang.App.exe --install-service`。
+- 自动安装每次安装只会尝试一次：取消或失败后会写入 `%LOCALAPPDATA%\Fenxiang\service_install_declined.flag`，之后启动直接进入内嵌模式并显示提示条，不再重复弹 UAC；成功安装后该标记会自动删除。
+- 卸载后台服务（管理员身份）：`Fenxiang.App.exe --uninstall-service`。
+
+---
+
  已知边界
 
 1. 跨网 / 无局域网回退通道的速率与时长限制：同局域网下优先走 5684 高速通道，可稳定传输 GB 级大文件；当设备不在同一局域网而回退至 Windows 10/11 标准 WinRT Wi-Fi Direct Legacy SoftAP 时，受系统 SoftAP 速率与对端无账号会话时长限制（约 120 秒）影响，更适合日常文档、照片、视频与中小批次文件（约 350–600 MB 以内），数 GB 级大文件建议在同一局域网下传输。

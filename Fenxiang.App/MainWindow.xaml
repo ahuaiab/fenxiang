@@ -24,6 +24,9 @@
                         <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="#0078D7" />
                         <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#CCE4F7" />
                         <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="#005499" />
+                        <SolidColorBrush x:Key="ServiceBannerBackgroundBrush" Color="#FFF4CE" />
+                        <SolidColorBrush x:Key="ServiceBannerBorderBrush" Color="#E0C36A" />
+                        <SolidColorBrush x:Key="ServiceBannerForegroundBrush" Color="#5C4400" />
                     </ResourceDictionary>
                     <ResourceDictionary x:Key="Dark">
                         <SolidColorBrush x:Key="Win10SurfaceBrush" Color="#1F1F1F" />
@@ -36,6 +39,9 @@
                         <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="#0078D7" />
                         <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#262626" />
                         <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="#005A9E" />
+                        <SolidColorBrush x:Key="ServiceBannerBackgroundBrush" Color="#3B2F14" />
+                        <SolidColorBrush x:Key="ServiceBannerBorderBrush" Color="#6E5A1F" />
+                        <SolidColorBrush x:Key="ServiceBannerForegroundBrush" Color="#F2D68A" />
                     </ResourceDictionary>
                 </ResourceDictionary.ThemeDictionaries>
 
@@ -92,6 +98,29 @@
 
         <!-- 主设置区域 -->
         <StackPanel Grid.Row="0" Padding="18,16,18,16" VerticalAlignment="Top">
+
+            <!-- 后台服务未运行时（拒绝 UAC 或安装失败）的降级提示条 -->
+            <Border x:Name="ServiceBanner" Visibility="Collapsed"
+                    Background="{ThemeResource ServiceBannerBackgroundBrush}"
+                    BorderBrush="{ThemeResource ServiceBannerBorderBrush}"
+                    BorderThickness="1" CornerRadius="2" Padding="10,8" Margin="0,0,0,12"
+                    SizeChanged="OnServiceBannerSizeChanged">
+                <Grid ColumnSpacing="10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name="ServiceBannerText" Grid.Column="0" FontSize="12"
+                               TextWrapping="Wrap" VerticalAlignment="Center"
+                               Foreground="{ThemeResource ServiceBannerForegroundBrush}"
+                               AutomationProperties.AutomationId="ServiceBannerText" />
+                    <Button x:Name="ServiceRetryButton" Grid.Column="1" Content="重试安装"
+                            Style="{StaticResource Win10ButtonStyle}" VerticalAlignment="Center"
+                            Click="OnRetryInstallServiceClick"
+                            AutomationProperties.Name="重试安装后台服务"
+                            AutomationProperties.AutomationId="RetryInstallServiceButton" />
+                </Grid>
+            </Border>
 
             <!-- 通信共享与开机自启同行两列 -->
             <Grid ColumnSpacing="20">

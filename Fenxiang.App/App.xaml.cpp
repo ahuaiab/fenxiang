@@ -4,6 +4,7 @@
 
 #include "cli.h"
 #include "dialogs.h"
+#include "service_bootstrap.h"
 #include "toast_notifier.h"
 #include "fenxiang/service/service_common.h"
 #include "fenxiang/service/service_installer.h"
@@ -115,11 +116,38 @@ namespace winrt::FenxiangApp::implementation
         m_backend = std::make_shared<fenxiang::app::AppBackend>();
         m_backend->ensure_shell_context_menu();
 
-        // Start embedded unified BackgroundRunner if the Windows Service is not running.
-        if (fenxiang::service::ServiceInstaller::query_state() !=
-            fenxiang::service::ServiceState::Running)
+        // Make sure the Windows Service is installed and running. On the first
+        // launch this raises a single UAC prompt (skipped after a decline); only
+        // if that fails do we fall back to the in-process runner and explain why.
+        std::string serviceBanner;
+        try
+        {
+            if (fenxiang::service::ServiceInstaller::query_state() !=
+                fenxiang::service::ServiceState::Running)
+            {
+                const auto bootstrap =
+                    fenxiang::app::ensure_background_service(m_backend->data_dir(), false);
+                if (bootstrap.result == fenxiang::app::ServiceBootstrapResult::Installed ||
+                    bootstrap.result == fenxiang::app::ServiceBootstrapResult::AlreadyRunning)
+                {
+                    // Elevated helper installed and started FenxiangService; the
+                    // service owns the background runner, so do not start an
+                    // in-process duplicate.
+                }
+                else
+                {
+                    (void)m_backend->start_engine();
+                    serviceBanner = fenxiang::app::service_bootstrap_banner(bootstrap);
+                }
+            }
+        }
+        catch (...)
         {
             (void)m_backend->start_engine();
+            fenxiang::app::ServiceBootstrapOutcome failed;
+            failed.result = fenxiang::app::ServiceBootstrapResult::Failed;
+            failed.detail = "unknown error";
+            serviceBanner = fenxiang::app::service_bootstrap_banner(failed);
         }
 
         // Start Explorer context-menu shell-send loopback pipe.
@@ -143,6 +171,10 @@ namespace winrt::FenxiangApp::implementation
         // Create settings window bound to AppBackend.
         m_mainWindow = winrt::make_self<MainWindow>();
         m_mainWindow->AttachBackend(m_backend);
+        if (!serviceBanner.empty())
+        {
+            m_mainWindow->SetServiceBanner(serviceBanner);
+        }
 
         // Start system tray icon.
         fenxiang::app::TrayCallbacks cb;

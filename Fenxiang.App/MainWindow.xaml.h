@@ -18,6 +18,8 @@ namespace winrt::FenxiangApp::implementation
         void AttachBackend(std::shared_ptr<fenxiang::app::AppBackend> backend);
         void ShowAndActivate();
         void AllowCloseAndClose();
+        // Empty message hides the banner. Safe to call before the window loads.
+        void SetServiceBanner(std::string const& message);
 
         void OnRootLoaded(winrt::Windows::Foundation::IInspectable const& sender,
                           winrt::Microsoft::UI::Xaml::RoutedEventArgs const& e);
@@ -41,9 +43,14 @@ namespace winrt::FenxiangApp::implementation
                                   winrt::Microsoft::UI::Xaml::RoutedEventArgs const& e);
         void OnRootPointerPressed(winrt::Windows::Foundation::IInspectable const& sender,
                                   winrt::Microsoft::UI::Xaml::Input::PointerRoutedEventArgs const& e);
+        void OnRetryInstallServiceClick(winrt::Windows::Foundation::IInspectable const& sender,
+                                        winrt::Microsoft::UI::Xaml::RoutedEventArgs const& e);
+        void OnServiceBannerSizeChanged(winrt::Windows::Foundation::IInspectable const& sender,
+                                        winrt::Microsoft::UI::Xaml::SizeChangedEventArgs const& e);
 
     private:
         void PopulateUiFromConfig();
+        void ApplyServiceBanner();
         void UpdateSaveDirTooltip();
         void PersistConfig();
         void NotifyUser(std::string const& title, std::string const& body);
@@ -61,6 +68,10 @@ namespace winrt::FenxiangApp::implementation
         bool m_pinPanelOpen = false;
         std::string m_modemState = "idle";
         bool m_modemBound = false;
+        std::string m_serviceBannerMessage;
+        double m_serviceBannerHeight = 0.0;
+        bool m_rootLoaded = false;
+        bool m_retryingServiceInstall = false;
 
         winrt::Microsoft::UI::Xaml::DispatcherTimer m_pollTimer{ nullptr };
     };

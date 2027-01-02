@@ -10,6 +10,7 @@
 #include <thread>
 
 #include "toast_notifier.h"
+#include "service_bootstrap.h"
 #include "fenxiang/auth.h"
 #include "fenxiang/startup.h"
 #include "fenxiang/update.h"
@@ -210,6 +211,123 @@ namespace winrt::FenxiangApp::implementation
         this->Close();
     }
 
+    void MainWindow::SetServiceBanner(std::string const& message)
+    {
+        m_serviceBannerMessage = message;
+        ApplyServiceBanner();
+        if (m_rootLoaded)
+        {
+            ResizeWindowForLayout(false);
+        }
+    }
+
+    void MainWindow::ApplyServiceBanner()
+    {
+        const bool show = !m_serviceBannerMessage.empty();
+        try
+        {
+            ServiceBanner().Visibility(show ? Visibility::Visible : Visibility::Collapsed);
+            ServiceBannerText().Text(show ? Utf8ToHstring(m_serviceBannerMessage) : winrt::hstring{});
+        }
+        catch (...)
+        {
+            return;
+        }
+        if (!show)
+        {
+            m_serviceBannerHeight = 0.0;
+        }
+    }
+
+    void MainWindow::OnServiceBannerSizeChanged(winrt::Windows::Foundation::IInspectable const&,
+                                                winrt::Microsoft::UI::Xaml::SizeChangedEventArgs const& e)
+    {
+        const double height = e.NewSize().Height;
+        if (height <= 0.0)
+        {
+            return;
+        }
+        const double diff = height - m_serviceBannerHeight;
+        if (diff < 0.5 && diff > -0.5)
+        {
+            return;
+        }
+        m_serviceBannerHeight = height;
+        if (m_rootLoaded)
+        {
+            ResizeWindowForLayout(false);
+        }
+    }
+
+    void MainWindow::OnRetryInstallServiceClick(winrt::Windows::Foundation::IInspectable const&,
+                                                winrt::Microsoft::UI::Xaml::RoutedEventArgs const&)
+    {
+        if (m_retryingServiceInstall)
+        {
+            return;
+        }
+        m_retryingServiceInstall = true;
+
+        // Stop the embedded runner before the elevated install starts the
+        // service so both never hold the same ports/devices at once.
+        if (m_backend)
+        {
+            m_backend->stop_engine();
+        }
+
+        try
+        {
+            ServiceRetryButton().IsEnabled(false);
+            ServiceBannerText().Text(L"正在请求管理员权限并安装后台服务，请在弹出的提示中点击「是」…");
+        }
+        catch (...)
+        {
+        }
+        ResizeWindowForLayout(false);
+
+        const std::string data_dir = m_backend ? m_backend->data_dir() : std::string();
+        std::thread([weak = get_weak(), data_dir]()
+        {
+            auto outcome = fenxiang::app::ensure_background_service(data_dir, true);
+            if (auto self = weak.get())
+            {
+                self->DispatcherQueue().TryEnqueue([weak, outcome]()
+                {
+                    auto self = weak.get();
+                    if (!self)
+                    {
+                        return;
+                    }
+                    self->m_retryingServiceInstall = false;
+                    try
+                    {
+                        self->ServiceRetryButton().IsEnabled(true);
+                    }
+                    catch (...)
+                    {
+                    }
+
+                    if (outcome.result == fenxiang::app::ServiceBootstrapResult::Installed ||
+                        outcome.result == fenxiang::app::ServiceBootstrapResult::AlreadyRunning)
+                    {
+                        self->SetServiceBanner({});
+                        self->NotifyUser("Fenxiang 后台服务",
+                                         "后台服务已安装并启动，已切换为系统服务模式。");
+                    }
+                    else
+                    {
+                        if (self->m_backend)
+                        {
+                            (void)self->m_backend->start_engine();
+                        }
+                        self->SetServiceBanner(fenxiang::app::service_bootstrap_banner(outcome));
+                    }
+                    self->RefreshBackendStatusAsync();
+                });
+            }
+        }).detach();
+    }
+
     HWND MainWindow::GetHwnd()
     {
         auto native = this->try_as<::IWindowNative>();
@@ -229,6 +347,13 @@ namespace winrt::FenxiangApp::implementation
         if (dpi == 0) dpi = 96;
 
         int logicalHeight = 184 + (m_pinPanelOpen ? 56 : 0);
+        if (ServiceBanner().Visibility() == Visibility::Visible)
+        {
+            const int bannerHeight = m_serviceBannerHeight > 0.0
+                ? static_cast<int>(m_serviceBannerHeight) + 1 + 12
+                : 64;
+            logicalHeight += bannerHeight;
+        }
         int w = ::MulDiv(680, static_cast<int>(dpi), 96);
         int h = ::MulDiv(logicalHeight, static_cast<int>(dpi), 96);
 
@@ -447,6 +572,8 @@ namespace winrt::FenxiangApp::implementation
 
     void MainWindow::OnRootLoaded(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&)
     {
+        ApplyServiceBanner();
+        m_rootLoaded = true;
         ResizeWindowForLayout(true);
 
         if (HWND hwnd = GetHwnd())

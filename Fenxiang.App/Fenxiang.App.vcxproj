@@ -90,6 +90,7 @@
     <ClInclude Include="cli.h" />
     <ClInclude Include="dialogs.h" />
     <ClInclude Include="shell_send_pipe.h" />
+    <ClInclude Include="service_bootstrap.h" />
     <ClInclude Include="toast_notifier.h" />
     <ClInclude Include="tray.h" />
     <ClInclude Include="App.xaml.h">
@@ -114,6 +115,9 @@
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="shell_send_pipe.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="service_bootstrap.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="toast_notifier.cpp">

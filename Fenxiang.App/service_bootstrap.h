@@ -1,0 +1,35 @@
+#pragma once
+
+#include <string>
+
+namespace fenxiang {
+namespace app {
+
+enum class ServiceBootstrapResult {
+    AlreadyRunning = 0,
+    Installed = 1,
+    Declined = 2,  // user cancelled the UAC prompt (or declined on a previous launch)
+    Failed = 3,
+};
+
+struct ServiceBootstrapOutcome {
+    ServiceBootstrapResult result = ServiceBootstrapResult::Failed;
+    std::string detail;
+};
+
+// Makes sure `FenxiangService` is installed and running when the GUI starts.
+//
+// When the service is not running this either installs it directly (if the
+// current process is already elevated) or launches
+// `Fenxiang.App.exe --install-service` through a UAC prompt. With
+// `force == false` the prompt is skipped when a previous attempt was declined or
+// failed (marker stored in `data_dir`); pass `force == true` for an explicit
+// retry from the UI.
+ServiceBootstrapOutcome ensure_background_service(const std::string& data_dir, bool force);
+
+// Banner text shown in the settings window when the app had to fall back to the
+// embedded runner. Empty when no banner is needed.
+std::string service_bootstrap_banner(const ServiceBootstrapOutcome& outcome);
+
+}  // namespace app
+}  // namespace fenxiang
